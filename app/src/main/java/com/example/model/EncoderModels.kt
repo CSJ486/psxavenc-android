@@ -607,10 +607,44 @@ data class ConverterConfig(
     }
 }
 
+/**
+ * Dual native engine options:
+ * 1. psxavenc (libpsxavenc.so) - WonderfulToolchain standard engine
+ * 2. psxavenc-hd (libpsxavenc_hd.so) - High-Definition MDEC whole-frame engine
+ */
+enum class PsxEngine(
+    val id: String,
+    val shortName: String,
+    val libraryFileName: String,
+    val displayName: String,
+    val description: String,
+) {
+    PSXAVENC(
+        id = "psxavenc",
+        shortName = "psxavenc",
+        libraryFileName = "libpsxavenc.so",
+        displayName = "psxavenc (libpsxavenc.so)",
+        description = "Standard upstream engine • libpsxavenc.so",
+    ),
+    PSXAVENC_HD(
+        id = "psxavenc-hd",
+        shortName = "psxavenc-hd",
+        libraryFileName = "libpsxavenc_hd.so",
+        displayName = "psxavenc-hd (libpsxavenc_hd.so)",
+        description = "High-definition engine • libpsxavenc_hd.so",
+    );
+
+    companion object {
+        fun fromId(id: String?): PsxEngine =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: PSXAVENC
+    }
+}
+
 data class MainUiState(
     val inputFile: MediaFileSelection? = null,
     val outputFile: MediaFileSelection? = null,
     val config: EncoderConfig = EncoderConfig(),
+    val selectedEngine: PsxEngine = PsxEngine.PSXAVENC,
     val batchQueue: List<BatchQueueItem> = emptyList(),
     val batchOutputFolder: BatchOutputFolder? = null,
     val batchActiveIndex: Int = -1,
@@ -625,3 +659,4 @@ data class MainUiState(
     val nativeLoadError: String? = PsxAvEncNative.loadError,
     val nativeLibraryInfo: String? = PsxAvEncNative.getLibraryInfoSafe(),
 )
+

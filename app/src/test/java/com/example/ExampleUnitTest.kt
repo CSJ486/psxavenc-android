@@ -173,4 +173,42 @@ class ExampleUnitTest {
         assertEquals("intro_(2).str", MainViewModel.buildBatchOutputFileName("intro.mkv", PsxFormat.STRCD, used))
         assertEquals("outro.str", MainViewModel.buildBatchOutputFileName("outro.avi", PsxFormat.STRV, used))
     }
+
+    @Test
+    fun psxEngine_containsBothStandardAndHdEngines() {
+        val engines = com.example.model.PsxEngine.entries
+        assertEquals(2, engines.size)
+        assertEquals(listOf(com.example.model.PsxEngine.PSXAVENC, com.example.model.PsxEngine.PSXAVENC_HD), engines)
+
+        val standard = com.example.model.PsxEngine.PSXAVENC
+        assertEquals("psxavenc", standard.id)
+        assertEquals("psxavenc", standard.shortName)
+        assertEquals("libpsxavenc.so", standard.libraryFileName)
+        assertEquals("psxavenc (libpsxavenc.so)", standard.displayName)
+
+        val hd = com.example.model.PsxEngine.PSXAVENC_HD
+        assertEquals("psxavenc-hd", hd.id)
+        assertEquals("psxavenc-hd", hd.shortName)
+        assertEquals("libpsxavenc_hd.so", hd.libraryFileName)
+        assertEquals("psxavenc-hd (libpsxavenc_hd.so)", hd.displayName)
+
+        assertEquals(com.example.model.PsxEngine.PSXAVENC, com.example.model.PsxEngine.fromId("psxavenc"))
+        assertEquals(com.example.model.PsxEngine.PSXAVENC_HD, com.example.model.PsxEngine.fromId("psxavenc-hd"))
+        assertEquals(com.example.model.PsxEngine.PSXAVENC, com.example.model.PsxEngine.fromId("unknown"))
+    }
+
+    @Test
+    fun psxAvEncNative_dispatchesBetweenEngines() {
+        PsxAvEncNative.activeEngine = com.example.model.PsxEngine.PSXAVENC
+        assertEquals(com.example.model.PsxEngine.PSXAVENC, PsxAvEncNative.activeEngine)
+        assertEquals(com.example.model.PsxEngine.PSXAVENC, PsxAvEncNative.getBridge().engine)
+
+        PsxAvEncNative.activeEngine = com.example.model.PsxEngine.PSXAVENC_HD
+        assertEquals(com.example.model.PsxEngine.PSXAVENC_HD, PsxAvEncNative.activeEngine)
+        assertEquals(com.example.model.PsxEngine.PSXAVENC_HD, PsxAvEncNative.getBridge().engine)
+
+        // Reset to default
+        PsxAvEncNative.activeEngine = com.example.model.PsxEngine.PSXAVENC
+    }
 }
+

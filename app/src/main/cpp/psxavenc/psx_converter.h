@@ -6,7 +6,9 @@
 #include <stddef.h>
 #include <stdatomic.h>
 
+#if !defined(__PSXAVENC_COMMON_H__) && !defined(__PSXAVENC_HD_COMMON_H__)
 #include "common.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {

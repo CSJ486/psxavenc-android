@@ -84,10 +84,12 @@ import com.example.model.BatchItemStatus
 import com.example.model.ConverterMode
 import com.example.model.EncodeStatus
 import com.example.model.MainUiState
+import com.example.model.PsxEngine
 import com.example.ui.components.AdvancedAndCliCard
 import com.example.ui.components.AudioOptionsCard
 import com.example.ui.components.BatchQueueCard
 import com.example.ui.components.ConverterPane
+import com.example.ui.components.EngineChooserCard
 import com.example.ui.components.FormatSelectorCard
 import com.example.ui.components.MediaIoCard
 import com.example.ui.components.NativeConsoleCard
@@ -441,6 +443,7 @@ fun MainScreen(
                                 onUpdateConfig = viewModel::updateConverterConfig,
                                 onPickInput = { openConverterInputLauncher.launch(arrayOf("*/*")) },
                                 onPickOutput = onPickConverterOutput,
+                                onSelectEngine = viewModel::selectEngine,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f),
@@ -448,6 +451,7 @@ fun MainScreen(
                         } else {
                             ConfigurationPane(
                                 uiState = uiState,
+                                onSelectEngine = viewModel::selectEngine,
                                 onPickInput = { openInputLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
                                 onPickOutput = { createOutputLauncher.launch(viewModel.suggestedOutputFileName()) },
                                 onAddBatchFiles = { addBatchFilesLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
@@ -512,6 +516,7 @@ fun MainScreen(
                         TAB_ENCODE -> {
                             ConfigurationPane(
                                 uiState = uiState,
+                                onSelectEngine = viewModel::selectEngine,
                                 onPickInput = { openInputLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
                                 onPickOutput = { createOutputLauncher.launch(viewModel.suggestedOutputFileName()) },
                                 onAddBatchFiles = { addBatchFilesLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
@@ -536,6 +541,7 @@ fun MainScreen(
                                 onUpdateConfig = viewModel::updateConverterConfig,
                                 onPickInput = { openConverterInputLauncher.launch(arrayOf("*/*")) },
                                 onPickOutput = onPickConverterOutput,
+                                onSelectEngine = viewModel::selectEngine,
                                 includeEngineBanner = true,
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -643,6 +649,20 @@ private fun StudioHeaderBar(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                        ) {
+                            Text(
+                                text = uiState.selectedEngine.shortName,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                     Text(
                         text = stringResource(R.string.app_subtitle),
@@ -681,6 +701,7 @@ private fun StudioHeaderBar(
 @Composable
 private fun ConfigurationPane(
     uiState: MainUiState,
+    onSelectEngine: (PsxEngine) -> Unit,
     onPickInput: () -> Unit,
     onPickOutput: () -> Unit,
     onAddBatchFiles: () -> Unit,
@@ -701,13 +722,23 @@ private fun ConfigurationPane(
     ) {
         Spacer(modifier = Modifier.height(4.dp))
 
-        if (includeEngineBanner) {
+        EngineChooserCard(
+            selectedEngine = uiState.selectedEngine,
+            onSelectEngine = onSelectEngine,
+            isLoaded = uiState.isNativeLoaded,
+            libraryInfo = uiState.nativeLibraryInfo,
+            loadError = uiState.nativeLoadError,
+            enabled = editable,
+        )
+
+        if (includeEngineBanner && !uiState.isNativeLoaded) {
             NativeEngineStatusBanner(
                 isLoaded = uiState.isNativeLoaded,
                 libraryInfo = uiState.nativeLibraryInfo,
                 loadError = uiState.nativeLoadError,
             )
         }
+
 
         MediaIoCard(
             inputFile = uiState.inputFile,

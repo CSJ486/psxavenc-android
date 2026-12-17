@@ -18,6 +18,7 @@ import com.example.model.EncoderConfig
 import com.example.model.EncodingProgress
 import com.example.model.LogEntry
 import com.example.model.MainUiState
+import com.example.model.PsxEngine
 import com.example.model.PsxFormat
 import com.example.model.SpuLoopMode
 import com.example.nativebridge.PsxAvEncCallback
@@ -62,17 +63,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
+        val initialEngine = _uiState.value.selectedEngine
+        PsxAvEncNative.activeEngine = initialEngine
         val info = PsxAvEncNative.getLibraryInfoSafe()
         if (info != null) {
             appendLog(PsxAvEncNative.LOG_INFO, "Loaded native engine: $info")
         } else {
             appendLog(
                 PsxAvEncNative.LOG_WARN,
-                "Native library libpsxavenc.so not loaded (${PsxAvEncNative.loadError ?: "missing binary"}). " +
+                "Engine ${initialEngine.displayName} not loaded (${PsxAvEncNative.loadError ?: "missing binary"}). " +
                     "Run ./scripts/build_ffmpeg_android.sh and rebuild with Android NDK.",
             )
         }
     }
+
+    /**
+     * Switch active native engine between psxavenc (libpsxavenc.so)
+     * and psxavenc-hd (libpsxavenc_hd.so).
+     */
+    fun selectEngine(engine: PsxEngine) {
+        if (_uiState.value.selectedEngine == engine) return
+        PsxAvEncNative.activeEngine = engine
+        val loaded = PsxAvEncNative.isLoaded
+        val info = PsxAvEncNative.getLibraryInfoSafe()
+        val err = PsxAvEncNative.loadError
+        _uiState.update {
+            it.copy(
+                selectedEngine = engine,
+                isNativeLoaded = loaded,
+                nativeLibraryInfo = info,
+                nativeLoadError = err,
+            )
+        }
+        if (loaded && info != null) {
+            appendLog(PsxAvEncNative.LOG_INFO, "Switched active engine to: ${engine.displayName}. $info")
+        } else {
+            appendLog(
+                PsxAvEncNative.LOG_WARN,
+                "Switched engine to: ${engine.displayName}, but library is not loaded (${err ?: "missing binary"}).",
+            )
+        }
+    }
+
 
     // =========================================================================
     // Encoder Tab Selection & Configuration
@@ -495,6 +527,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             (config.spuLoopMode == SpuLoopMode.END_ONLY || config.spuLoopMode == SpuLoopMode.DISABLED)
 
         localCancelFlag.set(false)
+        PsxAvEncNative.activeEngine = state.selectedEngine
         PsxAvEncNative.nativeResetCancel()
 
         val appContext = getApplication<Application>().applicationContext
@@ -853,6 +886,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         nativeBlock: (File, File, PsxAvEncCallback) -> Int,
     ) {
         localCancelFlag.set(false)
+        PsxAvEncNative.activeEngine = _uiState.value.selectedEngine
         PsxAvEncNative.nativeResetCancel()
 
         val appContext = getApplication<Application>().applicationContext

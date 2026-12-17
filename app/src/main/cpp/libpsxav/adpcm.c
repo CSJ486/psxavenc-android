@@ -17,7 +17,7 @@ freely, subject to the following restrictions:
    claim that you wrote the original software. If you use this software
    in a product, an acknowledgment in the product documentation would be
    appreciated but is not required.
-2. Altered source versions must be plainly marked as such, and must not be
+2. Altered source versions must be plainly marked as such, and must not
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 */
@@ -55,15 +55,15 @@ static int find_min_shift(
 	int32_t s_max = 0;
 	for (int i = 0; i < PSX_AUDIO_SPU_SAMPLES_PER_BLOCK; i++) {
 		int32_t raw_sample = (i >= sample_limit) ? 0 : samples[i * pitch];
-		int32_t previous_values = (k1 * prev1 + k2 * prev2 + (1 << 5)) >> 6;
+		int32_t previous_values = (k1*prev1 + k2*prev2 + (1<<5))>>6;
 		int32_t sample = raw_sample - previous_values;
 		if (sample < s_min) { s_min = sample; }
 		if (sample > s_max) { s_max = sample; }
 		prev2 = prev1;
 		prev1 = raw_sample;
 	}
-	while (right_shift < shift_range && (s_max >> right_shift) > (+0x7FFF >> shift_range)) { right_shift += 1; }
-	while (right_shift < shift_range && (s_min >> right_shift) < (-0x8000 >> shift_range)) { right_shift += 1; }
+	while(right_shift < shift_range && (s_max>>right_shift) > (+0x7FFF >> shift_range)) { right_shift += 1; };
+	while(right_shift < shift_range && (s_min>>right_shift) < (-0x8000 >> shift_range)) { right_shift += 1; };
 
 	int min_shift = shift_range - right_shift;
 	assert(0 <= min_shift && min_shift <= shift_range);
@@ -100,24 +100,24 @@ static uint8_t attempt_to_encode(
 
 	for (int i = 0; i < PSX_AUDIO_SPU_SAMPLES_PER_BLOCK; i++) {
 		int32_t sample = ((i >= sample_limit) ? 0 : samples[i * pitch]) + outstate->qerr;
-		int32_t previous_values = (k1 * outstate->prev1 + k2 * outstate->prev2 + (1 << 5)) >> 6;
+		int32_t previous_values = (k1*outstate->prev1 + k2*outstate->prev2 + (1<<5))>>6;
 		int32_t sample_enc = sample - previous_values;
 		sample_enc <<= min_shift;
-		sample_enc += (1 << (shift_range - 1));
+		sample_enc += (1<<(shift_range-1));
 		sample_enc >>= shift_range;
-		if (sample_enc < (-0x8000 >> shift_range)) { sample_enc = -0x8000 >> shift_range; }
-		if (sample_enc > (+0x7FFF >> shift_range)) { sample_enc = +0x7FFF >> shift_range; }
+		if(sample_enc < (-0x8000 >> shift_range)) { sample_enc = -0x8000 >> shift_range; }
+		if(sample_enc > (+0x7FFF >> shift_range)) { sample_enc = +0x7FFF >> shift_range; }
 		sample_enc &= sample_mask;
 
-		int32_t sample_dec = (int16_t)((sample_enc & sample_mask) << shift_range);
+		int32_t sample_dec = (int16_t) ((sample_enc & sample_mask) << shift_range);
 		sample_dec >>= min_shift;
 		sample_dec += previous_values;
 		if (sample_dec > +0x7FFF) { sample_dec = +0x7FFF; }
 		if (sample_dec < -0x8000) { sample_dec = -0x8000; }
 		int64_t sample_error = sample_dec - sample;
 
-		assert(sample_error < (1 << 30));
-		assert(sample_error > -(1 << 30));
+		assert(sample_error < (1<<30));
+		assert(sample_error > -(1<<30));
 
 		data[i * data_pitch] = (data[i * data_pitch] & nondata_mask) | (sample_enc << data_shift);
 		outstate->mse += ((uint64_t)sample_error) * (uint64_t)sample_error;
@@ -127,51 +127,6 @@ static uint8_t attempt_to_encode(
 	}
 
 	return hdr;
-}
-
-// Fast trial-only MSE evaluator: computes exact ADPCM distortion without memcpy or byte writes.
-static uint64_t evaluate_encode_mse(
-	const psx_audio_encoder_channel_state_t *instate,
-	const int16_t *samples,
-	int sample_limit,
-	int pitch,
-	int filter,
-	int sample_shift,
-	int shift_range
-) {
-	const int32_t sample_mask = 0xFFFF >> shift_range;
-	const int32_t min_enc = -0x8000 >> shift_range;
-	const int32_t max_enc = +0x7FFF >> shift_range;
-	const int32_t round_add = 1 << (shift_range - 1);
-	const int32_t k1 = filter_k1[filter];
-	const int32_t k2 = filter_k2[filter];
-	const int32_t qerr = instate->qerr;
-
-	int32_t prev1 = instate->prev1;
-	int32_t prev2 = instate->prev2;
-	uint64_t mse = 0;
-
-	for (int i = 0; i < PSX_AUDIO_SPU_SAMPLES_PER_BLOCK; i++) {
-		int32_t sample = ((i >= sample_limit) ? 0 : samples[i * pitch]) + qerr;
-		int32_t previous_values = (k1 * prev1 + k2 * prev2 + 32) >> 6;
-		int32_t sample_enc = ((sample - previous_values) << sample_shift) + round_add;
-		sample_enc >>= shift_range;
-		if (sample_enc < min_enc) sample_enc = min_enc;
-		else if (sample_enc > max_enc) sample_enc = max_enc;
-
-		int32_t sample_dec = ((int16_t)((sample_enc & sample_mask) << shift_range)) >> sample_shift;
-		sample_dec += previous_values;
-		if (sample_dec > +0x7FFF) sample_dec = +0x7FFF;
-		else if (sample_dec < -0x8000) sample_dec = -0x8000;
-
-		int64_t sample_error = sample_dec - sample;
-		mse += (uint64_t)(sample_error * sample_error);
-
-		prev2 = prev1;
-		prev1 = sample_dec;
-	}
-
-	return mse;
 }
 
 static uint8_t encode(
@@ -185,6 +140,7 @@ static uint8_t encode(
 	int filter_count,
 	int shift_range
 ) {
+	psx_audio_encoder_channel_state_t proposed;
 	uint64_t best_mse = ((uint64_t)1 << 50);
 	int best_filter = 0;
 	int best_sample_shift = 0;
@@ -198,13 +154,14 @@ static uint8_t encode(
 		if (max_shift > shift_range) { max_shift = shift_range; }
 
 		for (int sample_shift = min_shift; sample_shift <= max_shift; sample_shift++) {
-			uint64_t mse = evaluate_encode_mse(
-				state,
+			attempt_to_encode(
+				&proposed, state,
 				samples, sample_limit, pitch,
+				data, data_shift, data_pitch,
 				filter, sample_shift, shift_range);
 
-			if (best_mse > mse) {
-				best_mse = mse;
+			if (best_mse > proposed.mse) {
+				best_mse = proposed.mse;
 				best_filter = filter;
 				best_sample_shift = sample_shift;
 			}
@@ -287,45 +244,37 @@ uint32_t psx_audio_xa_get_sector_interleave(psx_audio_xa_settings_t settings) {
 	return interleave;
 }
 
-static inline void psx_audio_xa_sync_subheader_copy(psx_cdrom_sector_xa_subheader_t *subheader) {
-	memcpy(subheader + 1, subheader, sizeof(psx_cdrom_sector_xa_subheader_t));
+static inline void psx_audio_xa_sync_subheader_copy(psx_cdrom_sector_mode2_t *buffer) {
+	memcpy(buffer->subheader + 1, buffer->subheader, sizeof(psx_cdrom_sector_xa_subheader_t));
 }
 
-static void psx_audio_xa_encode_init_sector(uint8_t *sector_base, int lba, psx_audio_xa_settings_t settings) {
-	psx_cdrom_sector_xa_subheader_t *subheader;
-	if (settings.format == PSX_AUDIO_XA_FORMAT_XACD) {
-		psx_cdrom_sector_t *sector = (psx_cdrom_sector_t *)sector_base;
-		memset(sector, 0, sizeof(psx_cdrom_sector_t));
-		psx_cdrom_init_sector(sector, lba, PSX_CDROM_SECTOR_TYPE_MODE2_FORM2);
-		subheader = sector->mode2.subheader;
-	} else {
-		memset(sector_base, 0, 2336);
-		subheader = (psx_cdrom_sector_xa_subheader_t *)sector_base;
-		psx_cdrom_init_xa_subheader(subheader, PSX_CDROM_SECTOR_TYPE_MODE2_FORM2);
-	}
+static void psx_audio_xa_encode_init_sector(psx_cdrom_sector_mode2_t *buffer, int lba, psx_audio_xa_settings_t settings) {
+	if (settings.format == PSX_AUDIO_XA_FORMAT_XACD)
+		psx_cdrom_init_sector((psx_cdrom_sector_t *)buffer, lba, PSX_CDROM_SECTOR_TYPE_MODE2_FORM2);
+	else if (settings.format == PSX_AUDIO_XA_FORMAT_XA)
+		psx_cdrom_init_xa_subheader(buffer->subheader, PSX_CDROM_SECTOR_TYPE_MODE2_FORM2);
 
-	subheader[0].file = settings.file_number;
-	subheader[0].channel = settings.channel_number & PSX_CDROM_SECTOR_XA_CHANNEL_MASK;
-	subheader[0].submode =
+	buffer->subheader[0].file = settings.file_number;
+	buffer->subheader[0].channel = settings.channel_number & PSX_CDROM_SECTOR_XA_CHANNEL_MASK;
+	buffer->subheader[0].submode =
 		PSX_CDROM_SECTOR_XA_SUBMODE_AUDIO
 		| PSX_CDROM_SECTOR_XA_SUBMODE_FORM2
 		| PSX_CDROM_SECTOR_XA_SUBMODE_RT;
-	subheader[0].coding = 0;
 
 	if (settings.stereo)
-		subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_STEREO;
+		buffer->subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_STEREO;
 	else
-		subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_MONO;
+		buffer->subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_MONO;
 	if (settings.frequency == PSX_AUDIO_XA_FREQ_DOUBLE)
-		subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_FREQ_DOUBLE;
+		buffer->subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_FREQ_DOUBLE;
 	else
-		subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_FREQ_SINGLE;
+		buffer->subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_FREQ_SINGLE;
 	if (settings.bits_per_sample == 8)
-		subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_BITS_8;
+		buffer->subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_BITS_8;
 	else
-		subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_BITS_4;
+		buffer->subheader[0].coding |= PSX_CDROM_SECTOR_XA_CODING_BITS_4;
 
-	psx_audio_xa_sync_subheader_copy(subheader);
+	psx_audio_xa_sync_subheader_copy(buffer);
 }
 
 int psx_audio_xa_encode(
@@ -339,18 +288,18 @@ int psx_audio_xa_encode(
 	int sample_jump = (settings.bits_per_sample == 8) ? 112 : 224;
 	int i, j;
 	int xa_sector_size = psx_audio_xa_get_buffer_size_per_sector(settings);
-	int data_off = (settings.format == PSX_AUDIO_XA_FORMAT_XACD) ? 0x18 : 0x08;
+	int xa_offset = PSX_CDROM_SECTOR_SIZE - xa_sector_size;
 	uint8_t init_sector = 1;
 
 	if (settings.stereo)
 		sample_count *= 2;
 
 	for (i = 0, j = 0; i < sample_count || ((j % 18) != 0); i += sample_jump, j++) {
-		uint8_t *sector_base = output + ((j / 18) * xa_sector_size);
-		uint8_t *block_data = sector_base + data_off + ((j % 18) * 0x80);
+		psx_cdrom_sector_mode2_t *sector_data = (psx_cdrom_sector_mode2_t*) (output + ((j/18) * xa_sector_size) - xa_offset);
+		uint8_t *block_data = sector_data->data + ((j%18) * 0x80);
 
 		if (init_sector) {
-			psx_audio_xa_encode_init_sector(sector_base, lba, settings);
+			psx_audio_xa_encode_init_sector(sector_data, lba, settings);
 			init_sector = 0;
 		}
 
@@ -359,16 +308,8 @@ int psx_audio_xa_encode(
 		memcpy(block_data + 4, block_data, 4);
 		memcpy(block_data + 12, block_data + 8, 4);
 
-		if ((j + 1) % 18 == 0) {
-			if (settings.format == PSX_AUDIO_XA_FORMAT_XACD) {
-				psx_cdrom_calculate_checksums((psx_cdrom_sector_t *)sector_base, PSX_CDROM_SECTOR_TYPE_MODE2_FORM2);
-			} else {
-				uint32_t edc = psx_cdrom_edc_crc32(sector_base, 0x91C);
-				sector_base[0x91C] = (uint8_t)(edc);
-				sector_base[0x91D] = (uint8_t)(edc >> 8);
-				sector_base[0x91E] = (uint8_t)(edc >> 16);
-				sector_base[0x91F] = (uint8_t)(edc >> 24);
-			}
+		if ((j+1)%18 == 0) {
+			psx_cdrom_calculate_checksums((psx_cdrom_sector_t *)sector_data, PSX_CDROM_SECTOR_TYPE_MODE2_FORM2);
 			init_sector = 1;
 			lba++;
 		}
@@ -378,13 +319,10 @@ int psx_audio_xa_encode(
 }
 
 void psx_audio_xa_encode_finalize(psx_audio_xa_settings_t settings, uint8_t *output, int output_length) {
-	int xa_sector_size = psx_audio_xa_get_buffer_size_per_sector(settings);
-	int subhdr_off = (settings.format == PSX_AUDIO_XA_FORMAT_XACD) ? 0x10 : 0x00;
-	if (output_length >= xa_sector_size) {
-		psx_cdrom_sector_xa_subheader_t *subheader =
-			(psx_cdrom_sector_xa_subheader_t *)(output + output_length - xa_sector_size + subhdr_off);
-		subheader[0].submode |= PSX_CDROM_SECTOR_XA_SUBMODE_EOF;
-		psx_audio_xa_sync_subheader_copy(subheader);
+	if (output_length >= 2336) {
+		psx_cdrom_sector_mode2_t *sector = (psx_cdrom_sector_mode2_t*) &output[output_length - PSX_CDROM_SECTOR_SIZE];
+		sector->subheader[0].submode |= PSX_CDROM_SECTOR_XA_SUBMODE_EOF;
+		psx_audio_xa_sync_subheader_copy(sector);
 	}
 }
 
@@ -416,8 +354,8 @@ int psx_audio_spu_encode(
 		buffer[0] = encode(state, samples + i * pitch, sample_count - i, pitch, prebuf, 0, 1, SPU_ADPCM_FILTER_COUNT, SHIFT_RANGE_4BPS);
 		buffer[1] = 0;
 
-		for (int j = 0; j < PSX_AUDIO_SPU_SAMPLES_PER_BLOCK; j += 2) {
-			buffer[2 + (j >> 1)] = (prebuf[j] & 0x0F) | (prebuf[j + 1] << 4);
+		for (int j = 0; j < PSX_AUDIO_SPU_SAMPLES_PER_BLOCK; j+=2) {
+			buffer[2 + (j>>1)] = (prebuf[j] & 0x0F) | (prebuf[j+1] << 4);
 		}
 	}
 
@@ -433,8 +371,10 @@ int psx_audio_spu_encode_simple(const int16_t *samples, int sample_count, uint8_
 		uint8_t *last_block = output + length - PSX_AUDIO_SPU_BLOCK_SIZE;
 
 		if (loop_start < 0) {
+			// Insert trailing looping block
 			memset(output + length, 0, PSX_AUDIO_SPU_BLOCK_SIZE);
 			output[length + 1] = PSX_AUDIO_SPU_LOOP_TRAP;
+
 			length += PSX_AUDIO_SPU_BLOCK_SIZE;
 		} else {
 			int loop_start_offset = loop_start / PSX_AUDIO_SPU_SAMPLES_PER_BLOCK * PSX_AUDIO_SPU_BLOCK_SIZE;

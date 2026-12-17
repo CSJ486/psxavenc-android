@@ -17,9 +17,13 @@
     <string name="section_video_options">Video Options (MDEC BS)</string>
     <string name="section_audio_options">Audio Options</string>
     <string name="section_advanced_options">Advanced / FFmpeg Filters</string>
+    <string name="label_choose_engine">Choose engine:</string>
+    <string name="cd_choose_engine">Choose native engine</string>
+    <string name="engine_psxavenc_full">psxavenc (libpsxavenc.so)</string>
+    <string name="engine_psxavenc_hd_full">psxavenc-hd (libpsxavenc_hd.so)</string>
     <string name="section_cli_preview">Equivalent Command</string>
     <string name="section_telemetry">Live Native Telemetry</string>
-    <string name="section_native_log">Native Console (libpsxavenc.so)</string>
+    <string name="section_native_log">Native Console</string>
 
     <string name="section_converter_mode">Conversion Mode</string>
     <string name="section_converter_io">PS1 Source &amp; Output (SAF)</string>

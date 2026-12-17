@@ -58,6 +58,7 @@ import com.example.model.AviVideoCodec
 import com.example.model.ConverterConfig
 import com.example.model.ConverterMode
 import com.example.model.MainUiState
+import com.example.model.PsxEngine
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.MainViewModel
 
@@ -71,6 +72,7 @@ fun ConverterPane(
     onPickOutput: () -> Unit,
     modifier: Modifier = Modifier,
     includeEngineBanner: Boolean = false,
+    onSelectEngine: ((PsxEngine) -> Unit)? = null,
 ) {
     val editable = !uiState.status.isActive
     val cfg = uiState.converterConfig
@@ -81,13 +83,23 @@ fun ConverterPane(
     ) {
         Spacer(modifier = Modifier.height(4.dp))
 
-        if (includeEngineBanner) {
+        if (onSelectEngine != null) {
+            EngineChooserCard(
+                selectedEngine = uiState.selectedEngine,
+                onSelectEngine = onSelectEngine,
+                isLoaded = uiState.isNativeLoaded,
+                libraryInfo = uiState.nativeLibraryInfo,
+                loadError = uiState.nativeLoadError,
+                enabled = editable,
+            )
+        } else if (includeEngineBanner) {
             NativeEngineStatusBanner(
                 isLoaded = uiState.isNativeLoaded,
                 libraryInfo = uiState.nativeLibraryInfo,
                 loadError = uiState.nativeLoadError,
             )
         }
+
 
         // 1. Conversion Mode Selector (.STR -> .AVI vs .XA -> .WAV)
         StudioSectionCard(

@@ -16,44 +16,31 @@ freely, subject to the following restrictions:
    claim that you wrote the original software. If you use this software
    in a product, an acknowledgment in the product documentation would be
    appreciated but is not required.
-2. Altered source versions must be plainly marked as such, and must not be
+2. Altered source versions must be plainly marked as such, and must not
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 */
 
-#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 #include "libpsxav.h"
 
-#define EDC_CRC32_POLYNOMIAL 0xD8018001u
+#define EDC_CRC32_POLYNOMIAL 0xD8018001
 
-static uint32_t edc_crc32_lut[256];
-static pthread_once_t edc_lut_once = PTHREAD_ONCE_INIT;
-
-static void init_edc_lut(void) {
-	for (uint32_t i = 0; i < 256; i++) {
-		uint32_t edc = i;
-		for (int j = 0; j < 8; j++) {
-			edc = (edc >> 1) ^ (EDC_CRC32_POLYNOMIAL * (edc & 0x1u));
-		}
-		edc_crc32_lut[i] = edc;
-	}
-}
-
-uint32_t psx_cdrom_edc_crc32(const uint8_t *data, int length) {
-	pthread_once(&edc_lut_once, init_edc_lut);
-
+static uint32_t edc_crc32(uint8_t *data, int length) {
 	uint32_t edc = 0;
-	const uint8_t *p = data;
-	const uint8_t *end = data + length;
-	while (p < end) {
-		edc = (edc >> 8) ^ edc_crc32_lut[(edc ^ *p++) & 0xFFu];
+
+	for (int i = 0; i < length; i++) {
+		edc ^= 0xFF & (uint32_t)data[i];
+
+		for (int j = 0; j < 8; j++)
+			edc = (edc >> 1) ^ (EDC_CRC32_POLYNOMIAL * (edc & 0x1));
 	}
+
 	return edc;
 }
 
-#define TO_BCD(x) ((uint8_t)(((x) % 10) + (((x) / 10) << 4)))
+#define TO_BCD(x) ((x) + ((x) / 10) * 6)
 
 void psx_cdrom_init_xa_subheader(psx_cdrom_sector_xa_subheader_t *subheader, psx_cdrom_sector_type_t type) {
 	memset(subheader, 0, sizeof(psx_cdrom_sector_xa_subheader_t) * 2);
@@ -71,10 +58,9 @@ void psx_cdrom_init_sector(psx_cdrom_sector_t *sector, int lba, psx_cdrom_sector
 	sector->mode1.sync[0x0] = 0x00;
 	sector->mode1.sync[0xB] = 0x00;
 
-	// Timecode (MSF starting at 00:02:00)
+	// Timecode
 	lba += 150;
-	int mins = (lba / 4500) % 100;
-	sector->mode1.header.minute = TO_BCD(mins);
+	sector->mode1.header.minute = TO_BCD(lba / 4500);
 	sector->mode1.header.second = TO_BCD((lba / 75) % 60);
 	sector->mode1.header.sector = TO_BCD(lba % 75);
 
@@ -93,7 +79,7 @@ void psx_cdrom_calculate_checksums(psx_cdrom_sector_t *sector, psx_cdrom_sector_
 
 	switch (type) {
 		case PSX_CDROM_SECTOR_TYPE_MODE1:
-			edc = psx_cdrom_edc_crc32(data, 0x810);
+			edc = edc_crc32(data, 0x810);
 
 			data[0x810] = (uint8_t)(edc);
 			data[0x811] = (uint8_t)(edc >> 8);
@@ -104,7 +90,7 @@ void psx_cdrom_calculate_checksums(psx_cdrom_sector_t *sector, psx_cdrom_sector_
 			break;
 
 		case PSX_CDROM_SECTOR_TYPE_MODE2_FORM1:
-			edc = psx_cdrom_edc_crc32(data + 0x10, 0x808);
+			edc = edc_crc32(data + 0x10, 0x808);
 
 			data[0x818] = (uint8_t)(edc);
 			data[0x819] = (uint8_t)(edc >> 8);
@@ -114,7 +100,7 @@ void psx_cdrom_calculate_checksums(psx_cdrom_sector_t *sector, psx_cdrom_sector_
 			break;
 
 		case PSX_CDROM_SECTOR_TYPE_MODE2_FORM2:
-			edc = psx_cdrom_edc_crc32(data + 0x10, 0x91C);
+			edc = edc_crc32(data + 0x10, 0x91C);
 
 			data[0x92C] = (uint8_t)(edc);
 			data[0x92D] = (uint8_t)(edc >> 8);

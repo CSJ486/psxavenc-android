@@ -13,7 +13,11 @@ and local reference cleanup inside encoding loops.
 #include <string.h>
 #include <android/log.h>
 
+#if defined(PSXAVENC_BUILD_HD)
+#include "psxavenc-hd/psxavenc/common.h"
+#else
 #include "psxavenc/common.h"
+#endif
 #include "psxavenc/psx_converter.h"
 
 #define JNI_LOG_TAG "psxavenc-jni"
@@ -176,32 +180,25 @@ static void jni_progress_trampoline(
 	release_jni_env(ctx->jvm, did_attach);
 }
 
-JNIEXPORT void JNICALL
-Java_com_example_nativebridge_PsxAvEncNative_nativeRequestCancel(JNIEnv *env, jobject thiz)
+static void do_request_cancel(void)
 {
-	(void)env;
-	(void)thiz;
 	atomic_store(&g_cancel_flag, true);
 	__android_log_print(ANDROID_LOG_INFO, JNI_LOG_TAG, "Cancellation requested");
 }
 
-JNIEXPORT void JNICALL
-Java_com_example_nativebridge_PsxAvEncNative_nativeResetCancel(JNIEnv *env, jobject thiz)
+static void do_reset_cancel(void)
 {
-	(void)env;
-	(void)thiz;
 	atomic_store(&g_cancel_flag, false);
 }
 
-JNIEXPORT jstring JNICALL
-Java_com_example_nativebridge_PsxAvEncNative_nativeGetLibraryInfo(JNIEnv *env, jobject thiz)
+static jstring do_get_library_info(JNIEnv *env)
 {
-	(void)thiz;
-	char info[256];
+	char info[320];
+#if defined(PSXAVENC_BUILD_HD)
 	snprintf(
 		info,
 		sizeof(info),
-		"PSXAVEnc + WonderfulToolchain/psxavenc | FFmpeg %s (avformat %u.%u.%u, avcodec %u.%u.%u)",
+		"psxavenc-hd (libpsxavenc_hd.so) [High-Definition MDEC] | FFmpeg %s (avformat %u.%u.%u, avcodec %u.%u.%u)",
 		av_version_info(),
 		AV_VERSION_MAJOR(avformat_version()),
 		AV_VERSION_MINOR(avformat_version()),
@@ -210,11 +207,24 @@ Java_com_example_nativebridge_PsxAvEncNative_nativeGetLibraryInfo(JNIEnv *env, j
 		AV_VERSION_MINOR(avcodec_version()),
 		AV_VERSION_MICRO(avcodec_version())
 	);
+#else
+	snprintf(
+		info,
+		sizeof(info),
+		"psxavenc (libpsxavenc.so) [WonderfulToolchain] | FFmpeg %s (avformat %u.%u.%u, avcodec %u.%u.%u)",
+		av_version_info(),
+		AV_VERSION_MAJOR(avformat_version()),
+		AV_VERSION_MINOR(avformat_version()),
+		AV_VERSION_MICRO(avformat_version()),
+		AV_VERSION_MAJOR(avcodec_version()),
+		AV_VERSION_MINOR(avcodec_version()),
+		AV_VERSION_MICRO(avcodec_version())
+	);
+#endif
 	return (*env)->NewStringUTF(env, info);
 }
 
-JNIEXPORT jint JNICALL
-Java_com_example_nativebridge_PsxAvEncNative_nativeEncode(
+static jint do_encode(
 	JNIEnv *env,
 	jobject thiz,
 	jstring j_input_path,
@@ -336,8 +346,7 @@ Java_com_example_nativebridge_PsxAvEncNative_nativeEncode(
 	return (jint)ret;
 }
 
-JNIEXPORT jint JNICALL
-Java_com_example_nativebridge_PsxAvEncNative_nativeConvertStrToAvi(
+static jint do_convert_str_to_avi(
 	JNIEnv *env,
 	jobject thiz,
 	jstring j_input_path,
@@ -406,8 +415,7 @@ Java_com_example_nativebridge_PsxAvEncNative_nativeConvertStrToAvi(
 	return (jint)ret;
 }
 
-JNIEXPORT jint JNICALL
-Java_com_example_nativebridge_PsxAvEncNative_nativeConvertXaToWav(
+static jint do_convert_xa_to_wav(
 	JNIEnv *env,
 	jobject thiz,
 	jstring j_input_path,
@@ -473,3 +481,340 @@ Java_com_example_nativebridge_PsxAvEncNative_nativeConvertXaToWav(
 
 	return (jint)ret;
 }
+
+#if defined(PSXAVENC_BUILD_HD)
+
+/* JNI exports for libpsxavenc_hd.so -> PsxAvEncHdBridge */
+
+JNIEXPORT void JNICALL
+Java_com_example_nativebridge_PsxAvEncHdBridge_nativeRequestCancel(JNIEnv *env, jobject thiz)
+{
+	(void)env;
+	(void)thiz;
+	do_request_cancel();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativebridge_PsxAvEncHdBridge_nativeResetCancel(JNIEnv *env, jobject thiz)
+{
+	(void)env;
+	(void)thiz;
+	do_reset_cancel();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativebridge_PsxAvEncHdBridge_nativeGetLibraryInfo(JNIEnv *env, jobject thiz)
+{
+	(void)thiz;
+	return do_get_library_info(env);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncHdBridge_nativeEncode(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jstring j_format_name,
+	jboolean j_quiet,
+	jint j_file_number,
+	jint j_channel_number,
+	jint j_cd_speed,
+	jint j_channels,
+	jint j_frequency,
+	jint j_bits_per_sample,
+	jint j_interleave,
+	jint j_alignment,
+	jboolean j_loop,
+	jint j_video_width,
+	jint j_video_height,
+	jint j_video_fps_num,
+	jint j_video_fps_den,
+	jboolean j_ignore_aspect_ratio,
+	jint j_video_quality,
+	jint j_video_codec,
+	jint j_str_video_id,
+	jboolean j_trailing_audio,
+	jint j_loop_point_ms,
+	jboolean j_disable_loop,
+	jboolean j_no_leading_dummy,
+	jstring j_swresample_options,
+	jstring j_swscale_options,
+	jobject j_callback
+)
+{
+	return do_encode(
+		env, thiz, j_input_path, j_output_path, j_format_name, j_quiet,
+		j_file_number, j_channel_number, j_cd_speed, j_channels,
+		j_frequency, j_bits_per_sample, j_interleave, j_alignment,
+		j_loop, j_video_width, j_video_height, j_video_fps_num,
+		j_video_fps_den, j_ignore_aspect_ratio, j_video_quality,
+		j_video_codec, j_str_video_id, j_trailing_audio,
+		j_loop_point_ms, j_disable_loop, j_no_leading_dummy,
+		j_swresample_options, j_swscale_options, j_callback
+	);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncHdBridge_nativeConvertStrToAvi(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jint j_video_codec_mode,
+	jint j_quality,
+	jboolean j_include_audio,
+	jint j_override_fps,
+	jint j_audio_sample_rate,
+	jobject j_callback
+)
+{
+	return do_convert_str_to_avi(
+		env, thiz, j_input_path, j_output_path, j_video_codec_mode,
+		j_quality, j_include_audio, j_override_fps, j_audio_sample_rate, j_callback
+	);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncHdBridge_nativeConvertXaToWav(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jint j_target_file_num,
+	jint j_target_channel_num,
+	jint j_target_sample_rate,
+	jint j_bits_per_sample,
+	jobject j_callback
+)
+{
+	return do_convert_xa_to_wav(
+		env, thiz, j_input_path, j_output_path, j_target_file_num,
+		j_target_channel_num, j_target_sample_rate, j_bits_per_sample, j_callback
+	);
+}
+
+#else /* PSXAVENC_BUILD_STANDARD */
+
+/* JNI exports for libpsxavenc.so -> PsxAvEncStandardBridge */
+
+JNIEXPORT void JNICALL
+Java_com_example_nativebridge_PsxAvEncStandardBridge_nativeRequestCancel(JNIEnv *env, jobject thiz)
+{
+	(void)env;
+	(void)thiz;
+	do_request_cancel();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativebridge_PsxAvEncStandardBridge_nativeResetCancel(JNIEnv *env, jobject thiz)
+{
+	(void)env;
+	(void)thiz;
+	do_reset_cancel();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativebridge_PsxAvEncStandardBridge_nativeGetLibraryInfo(JNIEnv *env, jobject thiz)
+{
+	(void)thiz;
+	return do_get_library_info(env);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncStandardBridge_nativeEncode(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jstring j_format_name,
+	jboolean j_quiet,
+	jint j_file_number,
+	jint j_channel_number,
+	jint j_cd_speed,
+	jint j_channels,
+	jint j_frequency,
+	jint j_bits_per_sample,
+	jint j_interleave,
+	jint j_alignment,
+	jboolean j_loop,
+	jint j_video_width,
+	jint j_video_height,
+	jint j_video_fps_num,
+	jint j_video_fps_den,
+	jboolean j_ignore_aspect_ratio,
+	jint j_video_quality,
+	jint j_video_codec,
+	jint j_str_video_id,
+	jboolean j_trailing_audio,
+	jint j_loop_point_ms,
+	jboolean j_disable_loop,
+	jboolean j_no_leading_dummy,
+	jstring j_swresample_options,
+	jstring j_swscale_options,
+	jobject j_callback
+)
+{
+	return do_encode(
+		env, thiz, j_input_path, j_output_path, j_format_name, j_quiet,
+		j_file_number, j_channel_number, j_cd_speed, j_channels,
+		j_frequency, j_bits_per_sample, j_interleave, j_alignment,
+		j_loop, j_video_width, j_video_height, j_video_fps_num,
+		j_video_fps_den, j_ignore_aspect_ratio, j_video_quality,
+		j_video_codec, j_str_video_id, j_trailing_audio,
+		j_loop_point_ms, j_disable_loop, j_no_leading_dummy,
+		j_swresample_options, j_swscale_options, j_callback
+	);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncStandardBridge_nativeConvertStrToAvi(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jint j_video_codec_mode,
+	jint j_quality,
+	jboolean j_include_audio,
+	jint j_override_fps,
+	jint j_audio_sample_rate,
+	jobject j_callback
+)
+{
+	return do_convert_str_to_avi(
+		env, thiz, j_input_path, j_output_path, j_video_codec_mode,
+		j_quality, j_include_audio, j_override_fps, j_audio_sample_rate, j_callback
+	);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncStandardBridge_nativeConvertXaToWav(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jint j_target_file_num,
+	jint j_target_channel_num,
+	jint j_target_sample_rate,
+	jint j_bits_per_sample,
+	jobject j_callback
+)
+{
+	return do_convert_xa_to_wav(
+		env, thiz, j_input_path, j_output_path, j_target_file_num,
+		j_target_channel_num, j_target_sample_rate, j_bits_per_sample, j_callback
+	);
+}
+
+/* Backwards-compatible PsxAvEncNative direct exports in libpsxavenc.so */
+
+JNIEXPORT void JNICALL
+Java_com_example_nativebridge_PsxAvEncNative_nativeRequestCancel(JNIEnv *env, jobject thiz)
+{
+	(void)env;
+	(void)thiz;
+	do_request_cancel();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativebridge_PsxAvEncNative_nativeResetCancel(JNIEnv *env, jobject thiz)
+{
+	(void)env;
+	(void)thiz;
+	do_reset_cancel();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativebridge_PsxAvEncNative_nativeGetLibraryInfo(JNIEnv *env, jobject thiz)
+{
+	(void)thiz;
+	return do_get_library_info(env);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncNative_nativeEncode(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jstring j_format_name,
+	jboolean j_quiet,
+	jint j_file_number,
+	jint j_channel_number,
+	jint j_cd_speed,
+	jint j_channels,
+	jint j_frequency,
+	jint j_bits_per_sample,
+	jint j_interleave,
+	jint j_alignment,
+	jboolean j_loop,
+	jint j_video_width,
+	jint j_video_height,
+	jint j_video_fps_num,
+	jint j_video_fps_den,
+	jboolean j_ignore_aspect_ratio,
+	jint j_video_quality,
+	jint j_video_codec,
+	jint j_str_video_id,
+	jboolean j_trailing_audio,
+	jint j_loop_point_ms,
+	jboolean j_disable_loop,
+	jboolean j_no_leading_dummy,
+	jstring j_swresample_options,
+	jstring j_swscale_options,
+	jobject j_callback
+)
+{
+	return do_encode(
+		env, thiz, j_input_path, j_output_path, j_format_name, j_quiet,
+		j_file_number, j_channel_number, j_cd_speed, j_channels,
+		j_frequency, j_bits_per_sample, j_interleave, j_alignment,
+		j_loop, j_video_width, j_video_height, j_video_fps_num,
+		j_video_fps_den, j_ignore_aspect_ratio, j_video_quality,
+		j_video_codec, j_str_video_id, j_trailing_audio,
+		j_loop_point_ms, j_disable_loop, j_no_leading_dummy,
+		j_swresample_options, j_swscale_options, j_callback
+	);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncNative_nativeConvertStrToAvi(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jint j_video_codec_mode,
+	jint j_quality,
+	jboolean j_include_audio,
+	jint j_override_fps,
+	jint j_audio_sample_rate,
+	jobject j_callback
+)
+{
+	return do_convert_str_to_avi(
+		env, thiz, j_input_path, j_output_path, j_video_codec_mode,
+		j_quality, j_include_audio, j_override_fps, j_audio_sample_rate, j_callback
+	);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativebridge_PsxAvEncNative_nativeConvertXaToWav(
+	JNIEnv *env,
+	jobject thiz,
+	jstring j_input_path,
+	jstring j_output_path,
+	jint j_target_file_num,
+	jint j_target_channel_num,
+	jint j_target_sample_rate,
+	jint j_bits_per_sample,
+	jobject j_callback
+)
+{
+	return do_convert_xa_to_wav(
+		env, thiz, j_input_path, j_output_path, j_target_file_num,
+		j_target_channel_num, j_target_sample_rate, j_bits_per_sample, j_callback
+	);
+}
+
+#endif
+
