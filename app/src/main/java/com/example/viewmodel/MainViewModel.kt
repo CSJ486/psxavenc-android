@@ -372,12 +372,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelActiveJob() {
-        if (!_uiState.value.status.isActive) return
+        val state = _uiState.value
+        if (!state.status.isActive) return
         localCancelFlag.set(true)
         if (PsxAvEncNative.isLoaded) {
             PsxAvEncNative.nativeRequestCancel()
         }
-        appendLog(PsxAvEncNative.LOG_WARN, "Cancellation signal sent to native C loop…")
+        val targetLabel = if (state.selectedEngine == PsxEngine.JPSXDEC) "Java engine loop" else "native C loop"
+        appendLog(PsxAvEncNative.LOG_WARN, "Cancellation signal sent to $targetLabel…")
     }
 
     // Backwards-compatible alias
@@ -392,8 +394,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.status.isActive) return
 
         if (!PsxAvEncNative.isLoaded) {
-            val err = "Cannot encode: libpsxavenc.so is not packaged in this APK. " +
-                "Run ./scripts/build_ffmpeg_android.sh and build with Android NDK."
+            val err = "Cannot encode: ${state.selectedEngine.libraryFileName} is not available in this APK."
             appendLog(PsxAvEncNative.LOG_ERROR, err)
             _uiState.update { it.copy(status = EncodeStatus.Error(err)) }
             return
@@ -486,7 +487,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.status.isActive) return
 
         if (!PsxAvEncNative.isLoaded) {
-            val err = "Cannot encode batch: libpsxavenc.so is not packaged in this APK."
+            val err = "Cannot encode batch: ${state.selectedEngine.libraryFileName} is not available in this APK."
             appendLog(PsxAvEncNative.LOG_ERROR, err)
             _uiState.update { it.copy(status = EncodeStatus.Error(err)) }
             return
@@ -805,7 +806,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.status.isActive) return
 
         if (!PsxAvEncNative.isLoaded) {
-            val err = "Cannot convert: libpsxavenc.so is not loaded in this APK."
+            val err = "Cannot convert: ${state.selectedEngine.libraryFileName} is not loaded in this APK."
             appendLog(PsxAvEncNative.LOG_ERROR, err)
             _uiState.update { it.copy(status = EncodeStatus.Error(err)) }
             return

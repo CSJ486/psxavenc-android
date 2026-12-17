@@ -8,6 +8,11 @@ import com.example.model.EncoderConfig
 import com.example.model.PsxFormat
 import com.example.model.SpuLoopMode
 import com.example.model.StrVideoQuality
+import com.example.jpsxdec.JpsxdecAdpcmEncoder
+import com.example.jpsxdec.JpsxdecCdSectorBuilder
+import com.example.jpsxdec.JpsxdecEngineRunner
+import com.example.jpsxdec.JpsxdecMdecEncoder
+import com.example.model.PsxEngine
 import com.example.nativebridge.PsxAvEncNative
 import com.example.viewmodel.MainViewModel
 import org.junit.Assert.assertEquals
@@ -16,6 +21,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.sin
 
 class ExampleUnitTest {
     @Test
@@ -175,40 +186,187 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun psxEngine_containsBothStandardAndHdEngines() {
-        val engines = com.example.model.PsxEngine.entries
-        assertEquals(2, engines.size)
-        assertEquals(listOf(com.example.model.PsxEngine.PSXAVENC, com.example.model.PsxEngine.PSXAVENC_HD), engines)
+    fun psxEngine_containsStandardHdAndJpsxdecEngines() {
+        val engines = PsxEngine.entries
+        assertEquals(3, engines.size)
+        assertEquals(listOf(PsxEngine.PSXAVENC, PsxEngine.PSXAVENC_HD, PsxEngine.JPSXDEC), engines)
 
-        val standard = com.example.model.PsxEngine.PSXAVENC
+        val standard = PsxEngine.PSXAVENC
         assertEquals("psxavenc", standard.id)
         assertEquals("psxavenc", standard.shortName)
         assertEquals("libpsxavenc.so", standard.libraryFileName)
         assertEquals("psxavenc (libpsxavenc.so)", standard.displayName)
 
-        val hd = com.example.model.PsxEngine.PSXAVENC_HD
+        val hd = PsxEngine.PSXAVENC_HD
         assertEquals("psxavenc-hd", hd.id)
         assertEquals("psxavenc-hd", hd.shortName)
         assertEquals("libpsxavenc_hd.so", hd.libraryFileName)
         assertEquals("psxavenc-hd (libpsxavenc_hd.so)", hd.displayName)
 
-        assertEquals(com.example.model.PsxEngine.PSXAVENC, com.example.model.PsxEngine.fromId("psxavenc"))
-        assertEquals(com.example.model.PsxEngine.PSXAVENC_HD, com.example.model.PsxEngine.fromId("psxavenc-hd"))
-        assertEquals(com.example.model.PsxEngine.PSXAVENC, com.example.model.PsxEngine.fromId("unknown"))
+        val jpsxdec = PsxEngine.JPSXDEC
+        assertEquals("jpsxdec", jpsxdec.id)
+        assertEquals("jpsxdec", jpsxdec.shortName)
+        assertEquals("Pure Java", jpsxdec.libraryFileName)
+        assertEquals("jpsxdec (Pure Java)", jpsxdec.displayName)
+
+        assertEquals(PsxEngine.PSXAVENC, PsxEngine.fromId("psxavenc"))
+        assertEquals(PsxEngine.PSXAVENC_HD, PsxEngine.fromId("psxavenc-hd"))
+        assertEquals(PsxEngine.JPSXDEC, PsxEngine.fromId("jpsxdec"))
+        assertEquals(PsxEngine.PSXAVENC, PsxEngine.fromId("unknown"))
     }
 
     @Test
-    fun psxAvEncNative_dispatchesBetweenEngines() {
-        PsxAvEncNative.activeEngine = com.example.model.PsxEngine.PSXAVENC
-        assertEquals(com.example.model.PsxEngine.PSXAVENC, PsxAvEncNative.activeEngine)
-        assertEquals(com.example.model.PsxEngine.PSXAVENC, PsxAvEncNative.getBridge().engine)
+    fun psxAvEncNative_dispatchesBetweenAllThreeEngines() {
+        PsxAvEncNative.activeEngine = PsxEngine.PSXAVENC
+        assertEquals(PsxEngine.PSXAVENC, PsxAvEncNative.getBridge().engine)
 
-        PsxAvEncNative.activeEngine = com.example.model.PsxEngine.PSXAVENC_HD
-        assertEquals(com.example.model.PsxEngine.PSXAVENC_HD, PsxAvEncNative.activeEngine)
-        assertEquals(com.example.model.PsxEngine.PSXAVENC_HD, PsxAvEncNative.getBridge().engine)
+        PsxAvEncNative.activeEngine = PsxEngine.PSXAVENC_HD
+        assertEquals(PsxEngine.PSXAVENC_HD, PsxAvEncNative.getBridge().engine)
+
+        PsxAvEncNative.activeEngine = PsxEngine.JPSXDEC
+        assertEquals(PsxEngine.JPSXDEC, PsxAvEncNative.getBridge().engine)
+        assertTrue(PsxAvEncNative.isLoaded)
+        assertNotNull(PsxAvEncNative.getLibraryInfoSafe())
 
         // Reset to default
-        PsxAvEncNative.activeEngine = com.example.model.PsxEngine.PSXAVENC
+        PsxAvEncNative.activeEngine = PsxEngine.PSXAVENC
+    }
+
+    @Test
+    fun jpsxdecMdec_encodesValidBsV2V3V3dcFrames() {
+        val w = 32
+        val h = 32
+        val y = ByteArray(w * h)
+        val cb = ByteArray((w / 2) * (h / 2))
+        val cr = ByteArray((w / 2) * (h / 2))
+        for (py in 0 until h) {
+            for (px in 0 until w) {
+                y[py * w + px] = ((px * 5 + py * 3) and 0xFF).toByte()
+            }
+        }
+        cb.fill(112.toByte())
+        cr.fill(144.toByte())
+
+        for (codec in listOf(JpsxdecMdecEncoder.BS_CODEC_V2, JpsxdecMdecEncoder.BS_CODEC_V3, JpsxdecMdecEncoder.BS_CODEC_V3DC)) {
+            JpsxdecMdecEncoder(codec, w, h, JpsxdecMdecEncoder.VIDEO_QUALITY_HIGH).use { enc ->
+                enc.setFrameMaxSize(2016 * 8)
+                assertTrue(enc.encodeFrameBs(y, cb, cr))
+                val out = enc.frameOutputBuffer
+                assertEquals(0x00.toByte(), out[2])
+                assertEquals(0x38.toByte(), out[3])
+                val expectedVersion = if (codec == JpsxdecMdecEncoder.BS_CODEC_V2) 2 else 3
+                assertEquals(expectedVersion.toByte(), out[6])
+                assertTrue(enc.bytesUsed > 8)
+                assertEquals(0, enc.bytesUsed % 4)
+            }
+        }
+    }
+
+    @Test
+    fun jpsxdecFdct_constantBlockProducesDcOnlyEnergy() {
+        val input = DoubleArray(64) { 100.0 }
+        val output = DoubleArray(64)
+        val temp = DoubleArray(64)
+        JpsxdecMdecEncoder.fdct8x8(input, 0, output, 0, temp)
+        // DC = 100 * (8 * 23170/65536)^2 ~= 800.0
+        assertTrue(abs(output[0] - 800.0) < 0.2)
+        for (i in 1 until 64) {
+            assertTrue("AC[$i] should be near zero but was ${output[i]}", abs(output[i]) < 0.05)
+        }
+    }
+
+    @Test
+    fun jpsxdecCdSectorBuilder_computesMode2Form1AndForm2Checksums() {
+        val builder = JpsxdecCdSectorBuilder()
+        val sec1 = ByteArray(2352)
+        JpsxdecCdSectorBuilder.initMode2RawHeader(
+            sec1, 10, 1, 2,
+            JpsxdecCdSectorBuilder.SUBMODE_DATA or JpsxdecCdSectorBuilder.SUBMODE_REALTIME,
+            0,
+        )
+        assertEquals(0x00.toByte(), sec1[0])
+        assertEquals(0xFF.toByte(), sec1[1])
+        assertEquals(0x02.toByte(), sec1[15])
+        builder.rebuildErrorCorrection(sec1, 1)
+        // Non-zero EDC or ECC P/Q bytes written after offset 0x818
+        var nonZero = false
+        for (i in 0x818 until 2352) {
+            if (sec1[i].toInt() != 0) {
+                nonZero = true
+                break
+            }
+        }
+        assertTrue(nonZero)
+    }
+
+    @Test
+    fun jpsxdecEngineRunner_encodesWavToVagAndXaAndDecodesXaToWav() {
+        val wavFile = File.createTempFile("jpsxdec_test_in", ".wav")
+        val vagFile = File.createTempFile("jpsxdec_test_out", ".vag")
+        val xaFile = File.createTempFile("jpsxdec_test_out", ".xa")
+        val decodedWavFile = File.createTempFile("jpsxdec_test_dec", ".wav")
+        try {
+            writeSineWav(wavFile, sampleRate = 37800, channels = 2, numFrames = 8064)
+
+            val runner = JpsxdecEngineRunner()
+            val vagRc = runner.encode(
+                wavFile.absolutePath, vagFile.absolutePath, "vag",
+                true, 1, 0, 2, 1, 22050, 4, 0, 16, false,
+                320, 240, 15, 1, false, 0, 0, 0x8001,
+                false, -1, false, false, null,
+            )
+            assertEquals(JpsxdecEngineRunner.STATUS_OK, vagRc)
+            val vagBytes = vagFile.readBytes()
+            assertTrue(vagBytes.size >= 48 + 32)
+            assertEquals('V'.code.toByte(), vagBytes[0])
+            assertEquals('A'.code.toByte(), vagBytes[1])
+            assertEquals('G'.code.toByte(), vagBytes[2])
+            assertEquals('p'.code.toByte(), vagBytes[3])
+
+            val xaRc = runner.encode(
+                wavFile.absolutePath, xaFile.absolutePath, "xa",
+                true, 1, 0, 2, 2, 37800, 4, 0, 2048, false,
+                320, 240, 15, 1, false, 0, 0, 0x8001,
+                false, -1, false, false, null,
+            )
+            assertEquals(JpsxdecEngineRunner.STATUS_OK, xaRc)
+            assertTrue(xaFile.length() >= 2336 * 2)
+            assertEquals(0L, xaFile.length() % 2336L)
+
+            val decRc = runner.convertXaToWav(xaFile.absolutePath, decodedWavFile.absolutePath, -1, -1, null)
+            assertEquals(JpsxdecEngineRunner.STATUS_OK, decRc)
+            assertTrue(decodedWavFile.length() > 44)
+        } finally {
+            wavFile.delete()
+            vagFile.delete()
+            xaFile.delete()
+            decodedWavFile.delete()
+        }
+    }
+
+    private fun writeSineWav(file: File, sampleRate: Int, channels: Int, numFrames: Int) {
+        val dataBytes = numFrames * channels * 2
+        val buf = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray())
+        buf.putInt(36 + dataBytes)
+        buf.put("WAVE".toByteArray())
+        buf.put("fmt ".toByteArray())
+        buf.putInt(16)
+        buf.putShort(1) // PCM
+        buf.putShort(channels.toShort())
+        buf.putInt(sampleRate)
+        buf.putInt(sampleRate * channels * 2)
+        buf.putShort((channels * 2).toShort())
+        buf.putShort(16)
+        buf.put("data".toByteArray())
+        buf.putInt(dataBytes)
+        for (i in 0 until numFrames) {
+            val s = (sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 16000.0).toInt().toShort()
+            for (c in 0 until channels) {
+                buf.putShort(s)
+            }
+        }
+        FileOutputStream(file).use { it.write(buf.array()) }
     }
 }
 

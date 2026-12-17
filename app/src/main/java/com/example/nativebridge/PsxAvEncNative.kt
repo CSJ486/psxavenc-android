@@ -333,6 +333,7 @@ object PsxAvEncNative {
     fun getBridge(engine: PsxEngine = activeEngine): IPsxAvEncBridge = when (engine) {
         PsxEngine.PSXAVENC -> PsxAvEncStandardBridge
         PsxEngine.PSXAVENC_HD -> PsxAvEncHdBridge
+        PsxEngine.JPSXDEC -> JpsxdecJavaBridge
     }
 
     val isLoaded: Boolean
@@ -356,11 +357,13 @@ object PsxAvEncNative {
     fun nativeRequestCancel() {
         PsxAvEncStandardBridge.nativeRequestCancel()
         PsxAvEncHdBridge.nativeRequestCancel()
+        JpsxdecJavaBridge.nativeRequestCancel()
     }
 
     fun nativeResetCancel() {
         PsxAvEncStandardBridge.nativeResetCancel()
         PsxAvEncHdBridge.nativeResetCancel()
+        JpsxdecJavaBridge.nativeResetCancel()
     }
 
     fun nativeGetLibraryInfo(): String =

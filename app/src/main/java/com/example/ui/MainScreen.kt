@@ -640,7 +640,7 @@ private fun StudioHeaderBar(
                             color = MaterialTheme.colorScheme.primaryContainer,
                         ) {
                             Text(
-                                text = "NDK",
+                                text = if (uiState.selectedEngine == PsxEngine.JPSXDEC) "JAVA" else "NDK",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontWeight = FontWeight.Bold,

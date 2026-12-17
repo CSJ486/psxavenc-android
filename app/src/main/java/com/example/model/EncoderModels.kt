@@ -608,9 +608,10 @@ data class ConverterConfig(
 }
 
 /**
- * Dual native engine options:
- * 1. psxavenc (libpsxavenc.so) - WonderfulToolchain standard engine
- * 2. psxavenc-hd (libpsxavenc_hd.so) - High-Definition MDEC whole-frame engine
+ * Encoder engine options:
+ * 1. psxavenc (libpsxavenc.so) - WonderfulToolchain standard native engine
+ * 2. psxavenc-hd (libpsxavenc_hd.so) - High-Definition MDEC whole-frame native engine
+ * 3. jpsxdec (Pure Java) - Pure-Java MDEC/XA/SPU encoder engine ported from jPSXdec
  */
 enum class PsxEngine(
     val id: String,
@@ -632,6 +633,13 @@ enum class PsxEngine(
         libraryFileName = "libpsxavenc_hd.so",
         displayName = "psxavenc-hd (libpsxavenc_hd.so)",
         description = "High-definition engine • libpsxavenc_hd.so",
+    ),
+    JPSXDEC(
+        id = "jpsxdec",
+        shortName = "jpsxdec",
+        libraryFileName = "Pure Java",
+        displayName = "jpsxdec (Pure Java)",
+        description = "Pure Java MDEC/XA/SPU engine • Parallel FDCT",
     );
 
     companion object {
