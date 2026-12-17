@@ -52,6 +52,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val localCancelFlag = AtomicBoolean(false)
     private var activeJob: Job? = null
     private var elapsedTimerJob: Job? = null
+    @Volatile
+    private var lastNativeErrorMessage: String? = null
     private var encodingPhaseStartMs = 0L
     private var lastUiProgressUpdateMs = 0L
     private var lastNotificationUpdateMs = 0L
@@ -214,6 +216,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(batchQueue = emptyList(), batchActiveIndex = -1)
         }
         appendLog(PsxAvEncNative.LOG_INFO, "Cleared batch queue.")
+    }
+
+    fun retryFailedOrCancelledBatchItems() {
+        if (_uiState.value.status.isActive) return
+        var resetCount = 0
+        _uiState.update { state ->
+            val updated = state.batchQueue.map { item ->
+                if (item.status == BatchItemStatus.FAILED || item.status == BatchItemStatus.CANCELLED) {
+                    resetCount++
+                    item.copy(status = BatchItemStatus.PENDING, errorMessage = null)
+                } else {
+                    item
+                }
+            }
+            state.copy(batchQueue = updated, batchActiveIndex = -1)
+        }
+        if (resetCount > 0) {
+            appendLog(PsxAvEncNative.LOG_INFO, "Reset $resetCount failed/cancelled item(s) back to Pending.")
+        }
     }
 
     fun updateConfig(transform: (EncoderConfig) -> EncoderConfig) {
@@ -487,7 +508,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         activeJob = viewModelScope.launch(Dispatchers.IO) {
             val usedOutputNames = state.batchQueue
-                .mapNotNull { it.outputName }
+                .mapNotNull { it.outputName?.lowercase(Locale.US) }
                 .toMutableSet()
             var completedCount = 0
             var failedCount = 0
@@ -576,6 +597,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             -1f,
                         )
 
+                        lastNativeErrorMessage = null
                         val nativeCallback = buildNativeCallback(
                             appContext = appContext,
                             jobStartTimeMs = itemStartMs,
@@ -653,7 +675,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                             else -> {
                                 failedCount++
-                                val err = "Engine error $nativeResult"
+                                val err = lastNativeErrorMessage ?: "Engine error $nativeResult"
                                 updateBatchItemStatus(item.id, BatchItemStatus.FAILED, errorMessage = err)
                                 appendLog(PsxAvEncNative.LOG_ERROR, "[$processedSoFar/$pendingCount] Failed ${item.input.displayName}: $err")
                             }
@@ -882,6 +904,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(status = EncodeStatus.Encoding) }
                 EncodingForegroundService.updateProgress(appContext, runningSummary, -1f)
 
+                lastNativeErrorMessage = null
                 val nativeCallback = buildNativeCallback(
                     appContext = appContext,
                     jobStartTimeMs = startTimeMs,
@@ -940,8 +963,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     else -> {
-                        val msg = "Native engine exited with code $nativeResult. Check console log above for details."
-                        appendLog(PsxAvEncNative.LOG_ERROR, msg)
+                        val msg = lastNativeErrorMessage
+                            ?: "Native engine exited with code $nativeResult. Check console log above for details."
+                        appendLog(PsxAvEncNative.LOG_ERROR, "Encode/convert failed ($nativeResult): $msg")
                         _uiState.update { it.copy(status = EncodeStatus.Error(msg, nativeResult)) }
                     }
                 }
@@ -1033,6 +1057,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onLog(level: Int, message: String) {
+            if (level == PsxAvEncNative.LOG_ERROR && message.isNotBlank()) {
+                lastNativeErrorMessage = message.trim()
+            }
             appendLog(level, message)
         }
     }

@@ -485,11 +485,12 @@ bool open_av_data(const char *filename, settings_t *settings, bool use_audio, bo
 			if (settings->video_height < 16) settings->video_height = 16;
 		}
 
-		// High uses sharp Lanczos downscaling; Medium & Low use smooth Bicubic (avoids bilinear stair-stepping/blocking).
-		// Outputting YUV420P uses FFmpeg NEON fast-paths cleanly with zero NV21 chroma packing.
-		int sws_flags = (settings->video_quality == PSX_VIDEO_QUALITY_HIGH)
-			? (SWS_LANCZOS | SWS_ACCURATE_RND)
-			: (SWS_BICUBIC | SWS_ACCURATE_RND);
+		// High & Auto use sharp Lanczos downscaling; Medium & Low use smooth Bicubic.
+		// SWS_FULL_CHR_H_INT prevents coarse subsampled chroma stair-stepping on diagonal color edges.
+		int sws_flags = (settings->video_quality == PSX_VIDEO_QUALITY_HIGH ||
+						 settings->video_quality == PSX_VIDEO_QUALITY_AUTO)
+			? (SWS_LANCZOS | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT)
+			: (SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT);
 		av->scaler = sws_getContext(
 			av->video_codec_context->width,
 			av->video_codec_context->height,

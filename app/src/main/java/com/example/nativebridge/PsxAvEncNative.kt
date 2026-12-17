@@ -91,6 +91,7 @@ object PsxAvEncNative {
     const val VIDEO_QUALITY_HIGH = 0
     const val VIDEO_QUALITY_MEDIUM = 1
     const val VIDEO_QUALITY_LOW = 2
+    const val VIDEO_QUALITY_AUTO = 3
 
     // BS video codecs (matching common.h)
     const val BS_CODEC_V2 = 0

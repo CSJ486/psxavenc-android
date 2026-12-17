@@ -179,26 +179,46 @@ fun BatchQueueCard(
     onAddFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onRemoveItem: (Long) -> Unit,
+    onRetryFailed: () -> Unit,
     onClearQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hasRetryableItems = queue.any {
+        it.status == BatchItemStatus.FAILED || it.status == BatchItemStatus.CANCELLED
+    }
     StudioSectionCard(
         title = stringResource(R.string.section_batch_queue),
         icon = Icons.Filled.Queue,
         modifier = modifier,
         trailing = {
             if (queue.isNotEmpty()) {
-                TextButton(
-                    onClick = onClearQueue,
-                    enabled = enabled,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("batch_clear_button"),
-                ) {
-                    Text(
-                        text = stringResource(R.string.btn_clear_batch),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (hasRetryableItems) {
+                        TextButton(
+                            onClick = onRetryFailed,
+                            enabled = enabled,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("batch_retry_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.btn_retry_batch),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = onClearQueue,
+                        enabled = enabled,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("batch_clear_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.btn_clear_batch),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
         },
@@ -576,10 +596,10 @@ fun VideoOptionsCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // MDEC 65,535-word HD advisory & CD bitrate budget guidance
+        // MDEC 65,535-word HD advisory & CD VBR buffered bitrate guidance
         val resolutionHint = if (!config.format.isHdWholeFrame && config.videoWidth > 512) {
-            "Standard ${config.format.label} enforces a strict CD-ROM bitrate budget (~150–300 KB/s). " +
-                "Use 320×240 or 320×176 for crisp block-free PS1 playback."
+            "Standard ${config.format.label} uses a CD-ROM VBR sector buffer (~150–300 KB/s). " +
+                "Use 320×240 or 320×176 with Auto or High for crisp block-free PS1 playback."
         } else {
             stringResource(R.string.hint_hd_mdec_limit)
         }
@@ -707,50 +727,57 @@ fun VideoOptionsCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Video STR Quality (High q1 / Medium q4 / Low q8)
+            // Video STR Quality (Auto buffered q1-q8 / High q1 / Medium q4 / Low q8)
             Text(
                 text = stringResource(R.string.label_str_video_quality),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                StrVideoQuality.entries.forEach { quality ->
-                    FilterChip(
-                        selected = config.videoQuality == quality,
-                        enabled = enabled,
-                        onClick = { onUpdateConfig { it.copy(videoQuality = quality) } },
-                        label = {
-                            Column {
-                                Text(
-                                    text = quality.label,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = quality.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("str_video_quality_${quality.name.lowercase()}"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    )
+                StrVideoQuality.entries.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowItems.forEach { quality ->
+                            FilterChip(
+                                selected = config.videoQuality == quality,
+                                enabled = enabled,
+                                onClick = { onUpdateConfig { it.copy(videoQuality = quality) } },
+                                label = {
+                                    Column {
+                                        Text(
+                                            text = quality.label,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = quality.subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("str_video_quality_${quality.name.lowercase()}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
 

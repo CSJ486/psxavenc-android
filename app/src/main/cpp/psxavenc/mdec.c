@@ -297,22 +297,21 @@ static void init_dct_data(void)
 	{
 		inv_quant_dec_zz[i] = 1.0f / (float)quant_dec[dct_zagzig_table[i]];
 
-		// Perceptual deadzone thresholds in zig-zag order for CD-budget formats:
-		// zero bias on DC & low frequencies preserves smooth gradients cleanly,
-		// gentle HF thresholding suppresses invisible +/-1 ringing that wastes bits.
-		if (i < 12)
+		// Gentle perceptual deadzone thresholds (used ONLY during RDO compression trials,
+		// never on initial passes) so gradients & chroma edges stay smooth and block-free.
+		if (i < 16)
 			dz_luma_zz[i] = 0.0f;
-		else if (i < 32)
-			dz_luma_zz[i] = 0.56f;
+		else if (i < 34)
+			dz_luma_zz[i] = 0.48f;
 		else
-			dz_luma_zz[i] = 0.64f;
+			dz_luma_zz[i] = 0.56f;
 
-		if (i < 6)
+		if (i < 8)
 			dz_chroma_zz[i] = 0.0f;
 		else if (i < 24)
-			dz_chroma_zz[i] = 0.62f;
+			dz_chroma_zz[i] = 0.52f;
 		else
-			dz_chroma_zz[i] = 0.74f;
+			dz_chroma_zz[i] = 0.62f;
 	}
 }
 
@@ -1228,7 +1227,8 @@ static bool try_encode_frame_with_q(
 	int qscale,
 	bool use_deadzone,
 	int luma_shed_cutoff,
-	int chroma_shed_cutoff
+	int chroma_shed_cutoff,
+	int max_bytes_limit
 )
 {
 	float qmul_zz[64] __attribute__((aligned(16)));
@@ -1242,7 +1242,7 @@ static bool try_encode_frame_with_q(
 	fast_bitwriter_t bw;
 	bw.out = settings->state_vid.frame_output;
 	bw.pos = 8;
-	bw.max_bytes = settings->state_vid.frame_max_size;
+	bw.max_bytes = max_bytes_limit;
 	bw.acc = 0;
 	bw.bits_in_acc = 0;
 	bw.uncomp_hwords = 0;
@@ -1376,6 +1376,227 @@ static bool try_encode_frame_with_q(
 	}
 }
 
+static int compute_auto_quality_start_q(
+	settings_t *settings,
+	const mdec_dct_job_t *dct_job,
+	int mb_w,
+	int mb_h
+)
+{
+	int total_mbs = mb_w * mb_h;
+	if (total_mbs <= 0)
+	{
+		return 2;
+	}
+
+	int step = (total_mbs > 900) ? (total_mbs / 600) : 1;
+	int sampled = 0;
+	double sum_low_ac = 0.0;
+	double sum_high_ac = 0.0;
+	double sum_chroma_ac = 0.0;
+
+	for (int idx = 0; idx < total_mbs; idx += step)
+	{
+		int offs = idx * 64;
+		double mb_low = 0.0;
+		double mb_high = 0.0;
+		for (int b = 2; b < 6; b++)
+		{
+			const float *zz = dct_job->dct_lists[b] + offs;
+			for (int k = 1; k <= 12; k++)
+			{
+				mb_low += (double)fabsf(zz[k]);
+			}
+			for (int k = 15; k < 44; k += 2)
+			{
+				mb_high += (double)fabsf(zz[k]);
+			}
+		}
+		double mb_chr = 0.0;
+		for (int b = 0; b < 2; b++)
+		{
+			const float *zz = dct_job->dct_lists[b] + offs;
+			for (int k = 1; k <= 10; k++)
+			{
+				mb_chr += (double)fabsf(zz[k]);
+			}
+		}
+		sum_low_ac += mb_low;
+		sum_high_ac += mb_high;
+		sum_chroma_ac += mb_chr;
+		sampled++;
+	}
+
+	if (sampled <= 0)
+	{
+		return 2;
+	}
+
+	double avg_low = sum_low_ac / (double)sampled;
+	double avg_high = sum_high_ac / (double)sampled;
+	double avg_chr = sum_chroma_ac / (double)sampled;
+
+	// Buffer health in [0.0, 1.0]: >0.5 means buffered surplus available for High (q1-q3);
+	// <0.25 means buffer is tightening so Auto blends toward Low (q6-q8) to avoid block spikes.
+	float buf_ratio = 0.72f;
+	if (settings->state_vid.fixed_frame_budget)
+	{
+		int span = settings->state_vid.max_sector_bank + settings->state_vid.max_sector_borrow;
+		if (span > 0)
+		{
+			buf_ratio = (float)(settings->state_vid.sector_bank + settings->state_vid.max_sector_borrow) / (float)span;
+			if (buf_ratio < 0.0f) buf_ratio = 0.0f;
+			if (buf_ratio > 1.0f) buf_ratio = 1.0f;
+		}
+	}
+
+	// Instant target Q in [1..8]:
+	// - Rich low/chroma edges with healthy buffer -> High (q1-q2)
+	// - Very busy/noisy texture or tight buffer -> mixes toward Low (q5-q8)
+	int instant_q = 2;
+	if (settings->state_vid.fixed_frame_budget)
+	{
+		if (buf_ratio >= 0.65f)
+		{
+			instant_q = (avg_high > 620.0) ? 3 : 1;
+		}
+		else if (buf_ratio >= 0.40f)
+		{
+			if (avg_high > 580.0)
+				instant_q = 5;
+			else if (avg_low > 520.0 || avg_chr > 140.0)
+				instant_q = 2;
+			else
+				instant_q = 3;
+		}
+		else if (buf_ratio >= 0.22f)
+		{
+			instant_q = (avg_high > 450.0) ? 7 : 5;
+		}
+		else
+		{
+			instant_q = (avg_low < 180.0) ? 6 : 8;
+		}
+	}
+	else
+	{
+		// Whole-frame HD formats (str2/str2cd/sbs2): mix High (q1-q2) on detailed scenes
+		// and compact Low (q5-q8) on very simple/flat or heavily noisy frames.
+		if (avg_low > 420.0 || avg_chr > 120.0)
+			instant_q = (avg_high > 700.0) ? 3 : 1;
+		else if (avg_low > 180.0)
+			instant_q = (avg_high > 500.0) ? 5 : 3;
+		else
+			instant_q = 7;
+	}
+
+	int prev_q = settings->state_vid.auto_prev_target_q;
+	if (prev_q < 1 || prev_q > 8) prev_q = 2;
+	int smoothed_q = (instant_q * 2 + prev_q + 1) / 3;
+	if (smoothed_q < 1) smoothed_q = 1;
+	if (smoothed_q > 8) smoothed_q = 8;
+	settings->state_vid.auto_prev_target_q = smoothed_q;
+	return smoothed_q;
+}
+
+static bool search_best_q_within_limit(
+	settings_t *settings,
+	mdec_thread_pool_t *pool,
+	const mdec_dct_job_t *dct_job,
+	int dct_block_count_x,
+	int dct_block_count_y,
+	int video_codec,
+	uint32_t end_of_block,
+	bool use_parallel_encode,
+	int start_q,
+	int q_init,
+	int q_upper,
+	int max_bytes_limit,
+	int *out_best_q,
+	bool *out_last_was_best
+)
+{
+	int best_q = -1;
+	bool last_was_best = false;
+
+	if (q_init < start_q) q_init = start_q;
+	if (q_init > q_upper) q_init = q_upper;
+
+	if (try_encode_frame_with_q(
+			settings, pool, dct_job, dct_block_count_x, dct_block_count_y,
+			video_codec, end_of_block, use_parallel_encode, q_init, false, 64, 64, max_bytes_limit))
+	{
+		best_q = q_init;
+		last_was_best = true;
+
+		if (q_init > start_q)
+		{
+			if (try_encode_frame_with_q(
+					settings, pool, dct_job, dct_block_count_x, dct_block_count_y,
+					video_codec, end_of_block, use_parallel_encode, q_init - 1, false, 64, 64, max_bytes_limit))
+			{
+				best_q = q_init - 1;
+				last_was_best = true;
+
+				if (best_q > start_q)
+				{
+					int lo = start_q;
+					int hi = best_q - 1;
+					while (lo <= hi)
+					{
+						if (psxavenc_is_cancelled(settings)) return false;
+						int mid = lo + ((hi - lo) >> 1);
+						if (try_encode_frame_with_q(
+								settings, pool, dct_job, dct_block_count_x, dct_block_count_y,
+								video_codec, end_of_block, use_parallel_encode, mid, false, 64, 64, max_bytes_limit))
+						{
+							best_q = mid;
+							last_was_best = true;
+							hi = mid - 1;
+						}
+						else
+						{
+							last_was_best = false;
+							lo = mid + 1;
+						}
+					}
+				}
+			}
+			else
+			{
+				last_was_best = false;
+			}
+		}
+	}
+	else if (q_init < q_upper)
+	{
+		int lo = q_init + 1;
+		int hi = q_upper;
+		while (lo <= hi)
+		{
+			if (psxavenc_is_cancelled(settings)) return false;
+			int mid = lo + ((hi - lo) >> 1);
+			if (try_encode_frame_with_q(
+					settings, pool, dct_job, dct_block_count_x, dct_block_count_y,
+					video_codec, end_of_block, use_parallel_encode, mid, false, 64, 64, max_bytes_limit))
+			{
+				best_q = mid;
+				last_was_best = true;
+				hi = mid - 1;
+			}
+			else
+			{
+				last_was_best = false;
+				lo = mid + 1;
+			}
+		}
+	}
+
+	*out_best_q = best_q;
+	*out_last_was_best = last_was_best;
+	return true;
+}
+
 bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 {
 	if (video_frame == NULL)
@@ -1467,94 +1688,76 @@ bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 	}
 
 	int start_q = settings->state_vid.min_quant_scale;
+	if (settings->video_quality == PSX_VIDEO_QUALITY_AUTO)
+	{
+		start_q = compute_auto_quality_start_q(settings, &dct_job, dct_block_count_x, dct_block_count_y);
+	}
 	if (start_q < 1) start_q = 1;
 	if (start_q > 63) start_q = 63;
 
 	const int video_codec = settings->video_codec;
 	const uint32_t end_of_block = (video_codec == BS_CODEC_V2) ? 0x1FFu : 0x3FFu;
 	const bool fixed_budget = settings->state_vid.fixed_frame_budget;
-	const bool use_deadzone = fixed_budget;
+	const int hard_max_bytes = settings->state_vid.frame_max_size;
+	const int soft_max_bytes = (fixed_budget && settings->state_vid.frame_soft_max_size > 0 &&
+								settings->state_vid.frame_soft_max_size <= hard_max_bytes)
+		? settings->state_vid.frame_soft_max_size
+		: hard_max_bytes;
 
 	// BS v2 macroblocks have independent DC values so slice-parallel VLC encoding is safe;
 	// BS v3 / v3dc carry sequential DC prediction across macroblocks and stream via 64-bit fast_bitwriter_t.
 	bool use_parallel_encode = (video_codec == BS_CODEC_V2) && (pool != NULL) &&
-		mdec_ensure_slice_buffers(pool, pool->num_workers + 1, settings->state_vid.frame_max_size);
+		mdec_ensure_slice_buffers(pool, pool->num_workers + 1, hard_max_bytes);
 
-	int q_init = settings->state_vid.prev_quant_scale;
-	if (q_init < start_q) q_init = start_q;
-	if (q_init > 63) q_init = 63;
+	int q_soft_limit = 3;
+	if (settings->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
+		q_soft_limit = 5;
+	else if (settings->video_quality == PSX_VIDEO_QUALITY_LOW)
+		q_soft_limit = 10;
+	else if (settings->video_quality == PSX_VIDEO_QUALITY_AUTO)
+		q_soft_limit = (start_q + 2 < 8) ? (start_q + 2) : 8;
 
+	int active_max_bytes = soft_max_bytes;
 	int best_q = -1;
 	bool last_was_best = false;
 
-	if (try_encode_frame_with_q(
+	if (!search_best_q_within_limit(
 			settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
-			video_codec, end_of_block, use_parallel_encode, q_init, use_deadzone, 64, 64))
+			video_codec, end_of_block, use_parallel_encode,
+			start_q, settings->state_vid.prev_quant_scale, 63, soft_max_bytes,
+			&best_q, &last_was_best))
 	{
-		best_q = q_init;
-		last_was_best = true;
-
-		if (q_init > start_q)
-		{
-			if (try_encode_frame_with_q(
-					settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
-					video_codec, end_of_block, use_parallel_encode, q_init - 1, use_deadzone, 64, 64))
-			{
-				best_q = q_init - 1;
-				last_was_best = true;
-
-				if (best_q > start_q)
-				{
-					int lo = start_q;
-					int hi = best_q - 1;
-					while (lo <= hi)
-					{
-						if (psxavenc_is_cancelled(settings)) return false;
-						int mid = lo + ((hi - lo) >> 1);
-						if (try_encode_frame_with_q(
-								settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
-								video_codec, end_of_block, use_parallel_encode, mid, use_deadzone, 64, 64))
-						{
-							best_q = mid;
-							last_was_best = true;
-							hi = mid - 1;
-						}
-						else
-						{
-							last_was_best = false;
-							lo = mid + 1;
-						}
-					}
-				}
-			}
-			else
-			{
-				// q_init - 1 failed, overwriting frame_output -> restore q_init if needed
-				last_was_best = false;
-			}
-		}
+		return false;
 	}
-	else if (q_init < 63)
+
+	// If soft sector target forced high quant_scale (blocky) and VBR reservoir headroom exists,
+	// unlock hard_max_bytes to pull quant_scale down smoothly.
+	if (fixed_budget && hard_max_bytes > soft_max_bytes && (best_q < 0 || best_q > q_soft_limit))
 	{
-		int lo = q_init + 1;
-		int hi = 63;
-		while (lo <= hi)
+		int hard_upper = (best_q > start_q) ? (best_q - 1) : 63;
+		int hard_init = (q_soft_limit < hard_upper) ? q_soft_limit : hard_upper;
+		int hard_best_q = -1;
+		bool hard_last_was_best = false;
+
+		if (!search_best_q_within_limit(
+				settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+				video_codec, end_of_block, use_parallel_encode,
+				start_q, hard_init, hard_upper, hard_max_bytes,
+				&hard_best_q, &hard_last_was_best))
 		{
-			if (psxavenc_is_cancelled(settings)) return false;
-			int mid = lo + ((hi - lo) >> 1);
-			if (try_encode_frame_with_q(
-					settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
-					video_codec, end_of_block, use_parallel_encode, mid, use_deadzone, 64, 64))
-			{
-				best_q = mid;
-				last_was_best = true;
-				hi = mid - 1;
-			}
-			else
-			{
-				last_was_best = false;
-				lo = mid + 1;
-			}
+			return false;
+		}
+
+		if (hard_best_q > 0 && (best_q < 0 || hard_best_q < best_q))
+		{
+			best_q = hard_best_q;
+			last_was_best = hard_last_was_best;
+			active_max_bytes = hard_max_bytes;
+		}
+		else
+		{
+			// Probe overwrote frame_output; mark dirty so final encode restores best_q cleanly
+			last_was_best = false;
 		}
 	}
 
@@ -1563,31 +1766,73 @@ bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 		settings->state_vid.quant_scale = 64;
 		psxavenc_set_error(settings, PSXAVENC_ERR_ENCODE,
 			"Frame %d exceeded frame_max_size (%d bytes) even at maximum quantization scale 63",
-			settings->state_vid.frame_index, settings->state_vid.frame_max_size);
+			settings->state_vid.frame_index, hard_max_bytes);
 		return false;
 	}
 
-	// RDO AC-shedding pass for CD-budget formats: if best_q > start_q, try fitting at (best_q - 1)
-	// by gently pruning only tiny +/-1 high-frequency AC coefficients so edges and smooth regions
-	// keep lower quantization noise and minimal blockiness.
+	// Multi-step perceptual RDO AC-shedding pass for CD-budget formats:
+	// lowers quant_scale up to 3 steps below best_q by pruning tiny +/-1 high-frequency AC coeffs
+	// while keeping DC and low/mid frequencies crisp (prevents 8x8 staircase macroblocking).
 	bool rdo_fitted = false;
 	if (fixed_budget && best_q > start_q)
 	{
-		int q_cand = best_q - 1;
-		if (try_encode_frame_with_q(
-				settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
-				video_codec, end_of_block, use_parallel_encode, q_cand, true, 42, 24) ||
-			try_encode_frame_with_q(
-				settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
-				video_codec, end_of_block, use_parallel_encode, q_cand, true, 28, 16))
+		int rdo_budget = (best_q > q_soft_limit && hard_max_bytes > active_max_bytes)
+			? hard_max_bytes
+			: active_max_bytes;
+		int max_steps = (best_q - start_q < 3) ? (best_q - start_q) : 3;
+		int rdo_best_q = best_q;
+		int rdo_best_luma_cut = 64;
+		int rdo_best_chroma_cut = 64;
+
+		for (int step_q = best_q - 1; step_q >= best_q - max_steps; step_q--)
 		{
-			best_q = q_cand;
-			last_was_best = true;
-			rdo_fitted = true;
+			if (psxavenc_is_cancelled(settings)) return false;
+
+			static const int luma_cuts[3] = { 46, 34, 24 };
+			static const int chroma_cuts[3] = { 28, 20, 14 };
+			bool step_ok = false;
+
+			for (int lvl = 0; lvl < 3; lvl++)
+			{
+				if (try_encode_frame_with_q(
+						settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+						video_codec, end_of_block, use_parallel_encode,
+						step_q, true, luma_cuts[lvl], chroma_cuts[lvl], rdo_budget))
+				{
+					rdo_best_q = step_q;
+					rdo_best_luma_cut = luma_cuts[lvl];
+					rdo_best_chroma_cut = chroma_cuts[lvl];
+					active_max_bytes = rdo_budget;
+					last_was_best = true;
+					rdo_fitted = true;
+					step_ok = true;
+					break;
+				}
+				last_was_best = false;
+			}
+			if (!step_ok)
+			{
+				break;
+			}
 		}
-		else
+
+		if (rdo_fitted)
 		{
-			last_was_best = false;
+			best_q = rdo_best_q;
+			if (!last_was_best)
+			{
+				if (!try_encode_frame_with_q(
+						settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+						video_codec, end_of_block, use_parallel_encode,
+						best_q, true, rdo_best_luma_cut, rdo_best_chroma_cut, active_max_bytes))
+				{
+					psxavenc_set_error(settings, PSXAVENC_ERR_ENCODE,
+						"Failed to re-encode frame %d at RDO quant_scale %d",
+						settings->state_vid.frame_index, best_q);
+					return false;
+				}
+				last_was_best = true;
+			}
 		}
 	}
 
@@ -1595,7 +1840,7 @@ bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 	{
 		if (!try_encode_frame_with_q(
 				settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
-				video_codec, end_of_block, use_parallel_encode, best_q, use_deadzone, 64, 64))
+				video_codec, end_of_block, use_parallel_encode, best_q, false, 64, 64, active_max_bytes))
 		{
 			psxavenc_set_error(settings, PSXAVENC_ERR_ENCODE,
 				"Failed to re-encode frame %d at quant_scale %d",
@@ -1665,6 +1910,7 @@ bool encode_sector_str(uint8_t *video_frames, uint8_t *output, settings_t *setti
 		settings->state_vid.frame_block_overflow_num += settings->state_vid.frame_block_base_overflow;
 		settings->state_vid.frame_max_size = (settings->state_vid.frame_block_overflow_num / settings->state_vid.frame_block_overflow_den) * 2016;
 		settings->state_vid.frame_block_overflow_num %= settings->state_vid.frame_block_overflow_den;
+		settings->state_vid.frame_soft_max_size = settings->state_vid.frame_max_size;
 		settings->state_vid.frame_data_offset = 0;
 		if (!encode_frame_bs(video_frames, settings))
 		{

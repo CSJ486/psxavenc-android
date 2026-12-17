@@ -85,6 +85,7 @@
     <string name="btn_add_batch_files">Add Files</string>
     <string name="btn_pick_batch_folder">Output Folder</string>
     <string name="btn_clear_batch">Clear Queue</string>
+    <string name="btn_retry_batch">Retry Failed</string>
     <string name="placeholder_batch_folder">Pick an output folder for queued encodes</string>
     <string name="placeholder_batch_empty">Add multiple video or audio files to convert them one by one.</string>
     <string name="cd_remove_batch_item">Remove item from batch queue</string>

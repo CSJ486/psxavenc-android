@@ -34,13 +34,18 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun strVideoQuality_includesHighMediumAndLowQ8() {
+    fun strVideoQuality_includesAutoHighMediumAndLowQ8() {
         val values = StrVideoQuality.entries
-        assertEquals(3, values.size)
-        assertEquals(listOf(StrVideoQuality.HIGH, StrVideoQuality.MEDIUM, StrVideoQuality.LOW), values)
+        assertEquals(4, values.size)
+        assertEquals(
+            listOf(StrVideoQuality.AUTO, StrVideoQuality.HIGH, StrVideoQuality.MEDIUM, StrVideoQuality.LOW),
+            values,
+        )
+        assertEquals(PsxAvEncNative.VIDEO_QUALITY_AUTO, StrVideoQuality.AUTO.nativeMode)
         assertEquals(PsxAvEncNative.VIDEO_QUALITY_HIGH, StrVideoQuality.HIGH.nativeMode)
         assertEquals(PsxAvEncNative.VIDEO_QUALITY_MEDIUM, StrVideoQuality.MEDIUM.nativeMode)
         assertEquals(PsxAvEncNative.VIDEO_QUALITY_LOW, StrVideoQuality.LOW.nativeMode)
+        assertTrue(StrVideoQuality.AUTO.subtitle.contains("q1–q8"))
         assertTrue(StrVideoQuality.LOW.subtitle.contains("q8"))
     }
 

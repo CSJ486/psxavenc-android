@@ -346,7 +346,9 @@ static bool apply_and_validate_config(settings_t *settings, const psxavenc_andro
 	}
 
 	settings->ignore_aspect_ratio = config->ignore_aspect_ratio;
-	if (config->video_quality == PSX_VIDEO_QUALITY_LOW)
+	if (config->video_quality == PSX_VIDEO_QUALITY_AUTO)
+		settings->video_quality = PSX_VIDEO_QUALITY_AUTO;
+	else if (config->video_quality == PSX_VIDEO_QUALITY_LOW)
 		settings->video_quality = PSX_VIDEO_QUALITY_LOW;
 	else if (config->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
 		settings->video_quality = PSX_VIDEO_QUALITY_MEDIUM;
@@ -618,7 +620,9 @@ int psxavenc_android_run(
 				? "HD whole-frame"
 				: ((settings.format == FORMAT_STRV) ? "2048B video-only" : "CD bitrate budget");
 			const char *quality_label = "High (q1)";
-			if (settings.video_quality == PSX_VIDEO_QUALITY_MEDIUM)
+			if (settings.video_quality == PSX_VIDEO_QUALITY_AUTO)
+				quality_label = "Auto (Buffered q1-q8)";
+			else if (settings.video_quality == PSX_VIDEO_QUALITY_MEDIUM)
 				quality_label = "Medium (q4)";
 			else if (settings.video_quality == PSX_VIDEO_QUALITY_LOW)
 				quality_label = "Low (q8)";

@@ -453,6 +453,7 @@ fun MainScreen(
                                 onAddBatchFiles = { addBatchFilesLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
                                 onPickBatchFolder = { pickBatchFolderLauncher.launch(null) },
                                 onRemoveBatchItem = viewModel::removeBatchItem,
+                                onRetryBatchItems = viewModel::retryFailedOrCancelledBatchItems,
                                 onClearBatchQueue = viewModel::clearBatchQueue,
                                 onSelectFormat = viewModel::updateFormat,
                                 onUpdateConfig = viewModel::updateConfig,
@@ -516,6 +517,7 @@ fun MainScreen(
                                 onAddBatchFiles = { addBatchFilesLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
                                 onPickBatchFolder = { pickBatchFolderLauncher.launch(null) },
                                 onRemoveBatchItem = viewModel::removeBatchItem,
+                                onRetryBatchItems = viewModel::retryFailedOrCancelledBatchItems,
                                 onClearBatchQueue = viewModel::clearBatchQueue,
                                 onSelectFormat = viewModel::updateFormat,
                                 onUpdateConfig = viewModel::updateConfig,
@@ -684,6 +686,7 @@ private fun ConfigurationPane(
     onAddBatchFiles: () -> Unit,
     onPickBatchFolder: () -> Unit,
     onRemoveBatchItem: (Long) -> Unit,
+    onRetryBatchItems: () -> Unit,
     onClearBatchQueue: () -> Unit,
     onSelectFormat: (com.example.model.PsxFormat) -> Unit,
     onUpdateConfig: ((com.example.model.EncoderConfig) -> com.example.model.EncoderConfig) -> Unit,
@@ -722,6 +725,7 @@ private fun ConfigurationPane(
             onAddFiles = onAddBatchFiles,
             onPickFolder = onPickBatchFolder,
             onRemoveItem = onRemoveBatchItem,
+            onRetryFailed = onRetryBatchItems,
             onClearQueue = onClearBatchQueue,
         )
 

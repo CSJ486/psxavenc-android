@@ -598,14 +598,20 @@ bool encode_file_str(settings_t *settings, FILE *output)
 	else if (settings->video_quality == PSX_VIDEO_QUALITY_LOW)
 		min_q = 8;
 
+	const bool has_audio_sync = (!is_strv && settings->decoder_state_av.audio_stream != NULL);
+
 	settings->state_vid.fixed_frame_budget = fixed_budget;
 	settings->state_vid.frame_index = 0;
 	settings->state_vid.frame_data_offset = 0;
 	settings->state_vid.bytes_used = 0;
 	settings->state_vid.quant_scale_sum = 0;
 	settings->state_vid.min_quant_scale = min_q;
-	settings->state_vid.prev_quant_scale = min_q;
+	settings->state_vid.prev_quant_scale = (settings->video_quality == PSX_VIDEO_QUALITY_AUTO) ? 2 : min_q;
+	settings->state_vid.auto_prev_target_q = 2;
+	settings->state_vid.sector_bank = 0;
+	settings->state_vid.frame_has_audio_sync = has_audio_sync;
 
+	int max_frame_sectors = 0;
 	size_t frame_buf_size;
 	if (fixed_budget)
 	{
@@ -619,21 +625,39 @@ bool encode_file_str(settings_t *settings, FILE *output)
 				"Selected FPS/CD speed gives %.2f sectors/frame (< 1.0); reduce FPS or use 2x speed", frame_sectors);
 			return false;
 		}
+		int max_bank = (int)lround(frame_sectors * 2.0);
+		if (max_bank < 6) max_bank = 6;
+		if (max_bank > 24) max_bank = 24;
+
+		int max_borrow = (int)floor(frame_sectors * 0.5);
+		if (max_borrow < 2) max_borrow = 2;
+		if (max_borrow > 6) max_borrow = 6;
+
+		settings->state_vid.max_sector_bank = max_bank;
+		settings->state_vid.max_sector_borrow = max_borrow;
+		max_frame_sectors = (int)ceil(frame_sectors) + max_bank + max_borrow + 4;
+
 		if (!settings->quiet)
 		{
-			psxavenc_log(settings, PSXAVENC_LOG_INFO, "Frame budget: %.2f sectors", frame_sectors);
+			psxavenc_log(settings, PSXAVENC_LOG_INFO,
+				"Frame budget: %.2f sectors (VBR buffer +%d/-%d sectors)",
+				frame_sectors, max_bank, max_borrow);
 		}
-		frame_buf_size = (size_t)(((int)ceil(frame_sectors) + 2) * 2016);
+		frame_buf_size = (size_t)max_frame_sectors * 2016;
 		settings->state_vid.frame_max_size = 0;
+		settings->state_vid.frame_soft_max_size = 0;
 	}
 	else
 	{
 		// HD whole-frame mode (str2 / str2cd): 2MB frame buffer preserves full HD resolution without CD budget truncation
 		frame_buf_size = 2 * 1024 * 1024;
 		settings->state_vid.frame_max_size = (int)frame_buf_size;
+		settings->state_vid.frame_soft_max_size = (int)frame_buf_size;
 		settings->state_vid.frame_block_base_overflow = 0;
 		settings->state_vid.frame_block_overflow_num = 0;
 		settings->state_vid.frame_block_overflow_den = 1;
+		settings->state_vid.max_sector_bank = 0;
+		settings->state_vid.max_sector_borrow = 0;
 	}
 
 	settings->state_vid.frame_output = (uint8_t *)malloc(frame_buf_size);
@@ -695,16 +719,48 @@ bool encode_file_str(settings_t *settings, FILE *output)
 				}
 
 				settings->state_vid.frame_index++;
+				int nominal_sectors = 0;
+				int prev_bank = settings->state_vid.sector_bank;
 				if (fixed_budget)
 				{
 					settings->state_vid.frame_block_overflow_num += settings->state_vid.frame_block_base_overflow;
-					settings->state_vid.frame_max_size =
-						(settings->state_vid.frame_block_overflow_num / settings->state_vid.frame_block_overflow_den) * 2016;
+					nominal_sectors = settings->state_vid.frame_block_overflow_num / settings->state_vid.frame_block_overflow_den;
 					settings->state_vid.frame_block_overflow_num %= settings->state_vid.frame_block_overflow_den;
-					if (settings->state_vid.frame_max_size < 2016)
+					if (nominal_sectors < 1)
 					{
-						settings->state_vid.frame_max_size = 2016;
+						nominal_sectors = 1;
 					}
+
+					int max_borrow = settings->state_vid.max_sector_borrow;
+					int soft_sectors = nominal_sectors;
+					int hard_sectors = nominal_sectors;
+
+					if (settings->video_quality == PSX_VIDEO_QUALITY_HIGH || settings->video_quality == PSX_VIDEO_QUALITY_AUTO)
+					{
+						int bank_share = (prev_bank > 0) ? ((prev_bank + 1) / 2) : -((-prev_bank + 1) / 2);
+						soft_sectors = nominal_sectors + bank_share;
+						hard_sectors = nominal_sectors + prev_bank + max_borrow;
+					}
+					else if (settings->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
+					{
+						int bank_share = (prev_bank > 0) ? (prev_bank / 2) : -((-prev_bank + 1) / 2);
+						soft_sectors = nominal_sectors + bank_share;
+						hard_sectors = nominal_sectors + (prev_bank > 0 ? ((prev_bank * 3 + 3) / 4) : prev_bank) + (max_borrow / 2);
+					}
+					else
+					{
+						soft_sectors = nominal_sectors;
+						hard_sectors = nominal_sectors + (prev_bank > 0 ? (prev_bank < 3 ? prev_bank : 3) : 0);
+					}
+
+					if (soft_sectors < 1) soft_sectors = 1;
+					if (hard_sectors < soft_sectors) hard_sectors = soft_sectors;
+					if (hard_sectors < 1) hard_sectors = 1;
+					if (hard_sectors > max_frame_sectors) hard_sectors = max_frame_sectors;
+					if (soft_sectors > hard_sectors) soft_sectors = hard_sectors;
+
+					settings->state_vid.frame_soft_max_size = soft_sectors * 2016;
+					settings->state_vid.frame_max_size = hard_sectors * 2016;
 				}
 
 				if (!encode_frame_bs(settings->video_frames, settings))
@@ -714,6 +770,39 @@ bool encode_file_str(settings_t *settings, FILE *output)
 				}
 				settings->state_vid.frame_data_offset = 0;
 				encoded_new_frame = true;
+
+				if (fixed_budget)
+				{
+					int actual_sectors = (settings->state_vid.bytes_used + 2015) / 2016;
+					if (actual_sectors < 1) actual_sectors = 1;
+
+					int new_bank = prev_bank + nominal_sectors - actual_sectors;
+					if (has_audio_sync && new_bank > settings->state_vid.max_sector_bank)
+					{
+						actual_sectors += (new_bank - settings->state_vid.max_sector_bank);
+						new_bank = settings->state_vid.max_sector_bank;
+					}
+					if (new_bank > settings->state_vid.max_sector_bank)
+					{
+						new_bank = settings->state_vid.max_sector_bank;
+					}
+					else if (new_bank < -settings->state_vid.max_sector_borrow)
+					{
+						new_bank = -settings->state_vid.max_sector_borrow;
+					}
+					settings->state_vid.sector_bank = new_bank;
+
+					if (actual_sectors > max_frame_sectors) actual_sectors = max_frame_sectors;
+					settings->state_vid.frame_max_size = actual_sectors * 2016;
+					if (settings->state_vid.bytes_used < settings->state_vid.frame_max_size)
+					{
+						memset(
+							settings->state_vid.frame_output + settings->state_vid.bytes_used,
+							0,
+							(size_t)(settings->state_vid.frame_max_size - settings->state_vid.bytes_used)
+						);
+					}
+				}
 
 				frame_limit = fixed_budget ? settings->state_vid.frame_max_size : settings->state_vid.bytes_used;
 				int chunk_count = fixed_budget
@@ -909,6 +998,11 @@ bool encode_file_sbs(settings_t *settings, FILE *output)
 	settings->state_vid.frame_index = 0;
 	settings->state_vid.frame_data_offset = 0;
 	settings->state_vid.frame_max_size = settings->alignment;
+	settings->state_vid.frame_soft_max_size = settings->alignment;
+	settings->state_vid.sector_bank = 0;
+	settings->state_vid.max_sector_bank = 0;
+	settings->state_vid.max_sector_borrow = 0;
+	settings->state_vid.frame_has_audio_sync = false;
 	settings->state_vid.quant_scale_sum = 0;
 	int min_q = 1;
 	if (settings->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
@@ -917,7 +1011,8 @@ bool encode_file_sbs(settings_t *settings, FILE *output)
 		min_q = 8;
 
 	settings->state_vid.min_quant_scale = min_q;
-	settings->state_vid.prev_quant_scale = min_q;
+	settings->state_vid.prev_quant_scale = (settings->video_quality == PSX_VIDEO_QUALITY_AUTO) ? 2 : min_q;
+	settings->state_vid.auto_prev_target_q = 2;
 
 	bool ok = true;
 	int j = 0;

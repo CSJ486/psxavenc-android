@@ -255,15 +255,20 @@ enum class StrVideoQuality(
     val label: String,
     val subtitle: String,
 ) {
+    AUTO(
+        nativeMode = PsxAvEncNative.VIDEO_QUALITY_AUTO,
+        label = "Auto",
+        subtitle = "Buffered q1–q8",
+    ),
     HIGH(
         nativeMode = PsxAvEncNative.VIDEO_QUALITY_HIGH,
         label = "High",
-        subtitle = "Crisp MDEC detail (q1)",
+        subtitle = "Crisp MDEC (q1)",
     ),
     MEDIUM(
         nativeMode = PsxAvEncNative.VIDEO_QUALITY_MEDIUM,
         label = "Medium",
-        subtitle = "Faster & compact (q4)",
+        subtitle = "Balanced (q4)",
     ),
     LOW(
         nativeMode = PsxAvEncNative.VIDEO_QUALITY_LOW,
