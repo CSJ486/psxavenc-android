@@ -1,0 +1,279 @@
+name: Build PSXAVEnc HD Android App
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      min_sdk:
+        description: 'Minimum Android SDK version'
+        required: true
+        default: '24'
+      target_sdk:
+        description: 'Target Android SDK version'
+        required: true
+        default: '28'
+      release_tag:
+        description: 'Optional GitHub Release tag (defaults to v1.0-build-<run_number>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, Test & Release Android APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android NDK & CMake
+        run: |
+          echo "=== Detecting Android SDK & NDK ==="
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+
+          # Dynamically locate sdkmanager across cmdline-tools versions
+          SDK_MGR=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$SDK_MGR" ] && [ -x "$SDK_MGR" ]; then
+            echo "Using sdkmanager: $SDK_MGR"
+            yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+          fi
+
+          # Check for existing NDK & CMake 3.22.1 or install them
+          NDK_PATH="$SDK_ROOT/ndk/26.1.10909125"
+          CMAKE_DIR="$SDK_ROOT/cmake/3.22.1"
+          INSTALL_PKGS=()
+          if [ ! -d "$NDK_PATH" ]; then
+            INSTALL_PKGS+=("ndk;26.1.10909125")
+          fi
+          if [ ! -d "$CMAKE_DIR" ]; then
+            INSTALL_PKGS+=("cmake;3.22.1")
+          fi
+          if [ "${#INSTALL_PKGS[@]}" -gt 0 ]; then
+            if [ -z "$SDK_MGR" ] || [ ! -x "$SDK_MGR" ]; then
+              echo "ERROR: sdkmanager not found and required packages missing: ${INSTALL_PKGS[*]}" >&2
+              exit 1
+            fi
+            echo "Installing ${INSTALL_PKGS[*]} via sdkmanager..."
+            "$SDK_MGR" --install "${INSTALL_PKGS[@]}"
+          fi
+
+          if [ ! -d "$NDK_PATH" ]; then
+            # Fall back to latest existing NDK in ndk/
+            NDK_PATH=$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+          fi
+
+          if [ -z "$NDK_PATH" ] || [ ! -d "$NDK_PATH" ]; then
+            echo "ERROR: Android NDK not found in $SDK_ROOT/ndk" >&2
+            exit 1
+          fi
+          if [ ! -d "$CMAKE_DIR" ]; then
+            echo "ERROR: CMake 3.22.1 not found in $CMAKE_DIR" >&2
+            exit 1
+          fi
+
+          echo "Using Android NDK: $NDK_PATH"
+          echo "Using CMake: $CMAKE_DIR"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
+          echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: false
+
+      - name: Prepare Keystores & Environment
+        run: |
+          # 1. Restore debug.keystore
+          if [ -f debug.keystore.base64 ]; then
+            echo "Restoring debug.keystore from base64..."
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -f debug.keystore ]; then
+            echo "Generating fallback debug.keystore..."
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          # 2. Generate CI upload keystore for assembleRelease matching signingConfigs.release
+          if [ ! -f my-upload-key.jks ]; then
+            echo "Generating CI upload keystore for assembleRelease..."
+            keytool -genkey -v -keystore my-upload-key.jks -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Upload,O=Android,C=US"
+          fi
+
+          touch .env
+          chmod +x gradlew
+          chmod +x scripts/build_ffmpeg_android.sh || true
+
+      - name: Run Unit & Robolectric Tests
+        env:
+          MIN_SDK: ${{ github.event.inputs.min_sdk || '24' }}
+          TARGET_SDK: ${{ github.event.inputs.target_sdk || '28' }}
+        run: |
+          for attempt in 1 2 3; do
+            echo "=== Running :app:testDebugUnitTest (attempt $attempt/3) ==="
+            if ./gradlew :app:testDebugUnitTest \
+              -PminSdk="$MIN_SDK" \
+              -PtargetSdk="$TARGET_SDK" \
+              --no-daemon \
+              --no-configuration-cache \
+              --max-workers=2 \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000 \
+              --stacktrace; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Attempt $attempt failed (possibly transient Maven rate-limit); retrying in $((attempt * 15))s..."
+              sleep $((attempt * 15))
+            fi
+          done
+          exit 1
+
+      - name: Build Native CMake Targets
+        env:
+          MIN_SDK: ${{ github.event.inputs.min_sdk || '24' }}
+          TARGET_SDK: ${{ github.event.inputs.target_sdk || '28' }}
+        run: |
+          ./gradlew :app:buildCMakeDebug \
+            -PminSdk="$MIN_SDK" \
+            -PtargetSdk="$TARGET_SDK" \
+            --no-daemon \
+            --no-configuration-cache \
+            --max-workers=2 \
+            --stacktrace
+
+      - name: Assemble Debug APK
+        env:
+          MIN_SDK: ${{ github.event.inputs.min_sdk || '24' }}
+          TARGET_SDK: ${{ github.event.inputs.target_sdk || '28' }}
+        run: |
+          ./gradlew :app:assembleDebug \
+            -PminSdk="$MIN_SDK" \
+            -PtargetSdk="$TARGET_SDK" \
+            --no-daemon \
+            --no-configuration-cache \
+            --max-workers=2 \
+            --stacktrace
+
+      - name: Assemble Release APK
+        env:
+          MIN_SDK: ${{ github.event.inputs.min_sdk || '24' }}
+          TARGET_SDK: ${{ github.event.inputs.target_sdk || '28' }}
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        run: |
+          ./gradlew :app:assembleRelease \
+            -PminSdk="$MIN_SDK" \
+            -PtargetSdk="$TARGET_SDK" \
+            --no-daemon \
+            --no-configuration-cache \
+            --max-workers=2 \
+            --stacktrace
+
+      - name: Stage & Verify Built APKs
+        id: release_meta
+        env:
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          mkdir -p release-assets
+
+          DEBUG_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+
+          if [ -z "$DEBUG_APK" ] || [ ! -f "$DEBUG_APK" ]; then
+            echo "ERROR: Debug APK not found" >&2
+            exit 1
+          fi
+          if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+            echo "ERROR: Release APK not found" >&2
+            exit 1
+          fi
+
+          echo "=== Verifying native libraries bundled in Debug APK ==="
+          unzip -l "$DEBUG_APK" | grep -E "libpsxavenc\.so|libffmpeg\.so|libavcodec\.so"
+          unzip -l "$DEBUG_APK" | grep -q "libpsxavenc\.so"
+
+          echo "=== Verifying native libraries bundled in Release APK ==="
+          unzip -l "$RELEASE_APK" | grep -E "libpsxavenc\.so|libffmpeg\.so|libavcodec\.so"
+          unzip -l "$RELEASE_APK" | grep -q "libpsxavenc\.so"
+
+          cp "$DEBUG_APK" release-assets/psxavenc-hd-debug.apk
+          cp "$RELEASE_APK" release-assets/psxavenc-hd-release.apk
+          (cd release-assets && sha256sum psxavenc-hd-debug.apk psxavenc-hd-release.apk > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "$INPUT_RELEASE_TAG" ]; then
+            TAG="$INPUT_RELEASE_TAG"
+          else
+            TAG="v1.0-build-${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: psxavenc-hd-debug-apk
+          path: release-assets/psxavenc-hd-debug.apk
+          retention-days: 14
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: psxavenc-hd-release-apk
+          path: release-assets/psxavenc-hd-release.apk
+          retention-days: 14
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results
+          path: app/build/reports/tests/
+          retention-days: 7
+
+      - name: Publish GitHub Release (Debug & Release APKs)
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: PSXAVEnc HD ${{ steps.release_meta.outputs.tag }}
+          generate_release_notes: true
+          make_latest: true
+          fail_on_unmatched_files: true
+          body: |
+            Automated build of **PSXAVEnc HD for Android** (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
+
+            ### Attached Builds
+            - **Debug APK (`psxavenc-hd-debug.apk`)**: Signed with debug key, includes verbose diagnostics.
+            - **Release APK (`psxavenc-hd-release.apk`)**: Signed release build ready for installation.
+            - **Checksums (`SHA256SUMS.txt`)**: SHA-256 verification hashes for both APKs.
+          files: |
+            release-assets/psxavenc-hd-debug.apk
+            release-assets/psxavenc-hd-release.apk
+            release-assets/SHA256SUMS.txt

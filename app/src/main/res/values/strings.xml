@@ -1,0 +1,114 @@
+<resources>
+    <string name="app_name">PSXAVEnc HD</string>
+    <string name="app_subtitle">PS1 MDEC &amp; ADPCM Encoder / Converter</string>
+    <string name="tab_configure">Encode</string>
+    <string name="tab_converter">Converter</string>
+    <string name="tab_console">Telemetry</string>
+
+    <string name="section_media_io">Media I/O (SAF)</string>
+    <string name="label_input_file">Input Source</string>
+    <string name="label_output_file">Output Destination</string>
+    <string name="placeholder_no_input">Tap to choose video or audio file</string>
+    <string name="placeholder_no_output">Tap to create output file</string>
+    <string name="btn_pick_input">Pick Input</string>
+    <string name="btn_pick_output">Pick Output</string>
+
+    <string name="section_output_format">Output Format (-t)</string>
+    <string name="section_video_options">Video Options (MDEC BS)</string>
+    <string name="section_audio_options">Audio Options</string>
+    <string name="section_advanced_options">Advanced / FFmpeg Filters</string>
+    <string name="section_cli_preview">Equivalent Command</string>
+    <string name="section_telemetry">Live Native Telemetry</string>
+    <string name="section_native_log">Native Console (libpsxavenc.so)</string>
+
+    <string name="section_converter_mode">Conversion Mode</string>
+    <string name="section_converter_io">PS1 Source &amp; Output (SAF)</string>
+    <string name="section_converter_avi_opts">AVI Video &amp; Audio Options</string>
+    <string name="section_converter_xa_opts">CD-XA Audio Track Options</string>
+    <string name="label_avi_codec">AVI Video Codec</string>
+    <string name="label_avi_quality">Video Quality</string>
+    <string name="label_avi_include_audio">Include Decoded XA Audio (HQ PCM)</string>
+    <string name="label_avi_fps">Output Frame Rate</string>
+    <string name="label_converter_audio_rate">Audio Output Sample Rate</string>
+    <string name="label_wav_bit_depth">WAV Output Bit Depth</string>
+    <string name="audio_rate_48k">48 kHz (HQ)</string>
+    <string name="audio_rate_44k">44.1 kHz (CD)</string>
+    <string name="audio_rate_native">Native PS1</string>
+    <string name="wav_depth_16">16-bit PCM</string>
+    <string name="wav_depth_24">24-bit Studio</string>
+    <string name="label_xa_auto_stream">Auto-Detect First XA Audio Track</string>
+    <string name="hint_str_to_avi">Native PS1 .STR demuxer decodes both retail CD-ROM and psxavenc-hd 2352B/2336B MDEC streams with Kaiser-sinc resampled XA audio into a standard .AVI container.</string>
+    <string name="hint_xa_to_wav">Decodes PlayStation CD-XA ADPCM (4-bit/8-bit, 18.9/37.8 kHz, mono/stereo, 2352B/2336B/RIFF-CDXA or .STR audio) with Kaiser-windowed sinc resampling and triangular dithering into crisp PCM .WAV.</string>
+    <string name="btn_start_convert_str">Convert .STR to .AVI</string>
+    <string name="btn_start_convert_xa">Convert .XA to .WAV</string>
+    <string name="btn_cancel_job">Cancel Active Job</string>
+
+    <string name="label_resolution_presets">Resolution (-s WxH)</string>
+    <string name="label_width">Width (16–1280)</string>
+    <string name="label_height">Height (16–768)</string>
+    <string name="label_ignore_aspect">Stretch / Ignore Aspect Ratio (-I)</string>
+    <string name="label_fps">Frame Rate (-r num/den)</string>
+    <string name="label_fps_num">FPS Num</string>
+    <string name="label_fps_den">FPS Den</string>
+    <string name="label_cd_speed">CD-ROM Speed (-x)</string>
+    <string name="label_bs_video_codec">BS Video Codec (-v)</string>
+    <string name="label_str_video_quality">Video Quality (STR)</string>
+    <string name="label_str_video_id">STR Video Track ID (-T Hex)</string>
+    <string name="label_trailing_audio">Trailing Audio Sectors (-X)</string>
+    <string name="label_sample_rate">Sample Rate (-f Hz)</string>
+    <string name="label_bit_depth">Bit Depth (-b)</string>
+    <string name="label_channels">Channels (-c)</string>
+    <string name="label_xa_file_num">XA File (-F 0–255)</string>
+    <string name="label_xa_chan_num">XA Channel (-C 0–31)</string>
+    <string name="label_interleave">Interleave Bytes (-i)</string>
+    <string name="label_alignment">Alignment / Frame Size (-a)</string>
+    <string name="label_spu_loop_mode">SPU Loop Handling</string>
+    <string name="label_loop_point_ms">Loop Start Offset (-l ms)</string>
+    <string name="label_no_leading_dummy">Skip Leading Silent Block (-D)</string>
+    <string name="label_loop_marker">SPU Loop Marker (-L)</string>
+    <string name="label_quiet_mode">Quiet Mode (-q)</string>
+    <string name="label_swscale_opts">libswscale Options (-S)</string>
+    <string name="label_swresample_opts">libswresample Options (-R)</string>
+
+    <string name="hint_hd_mdec_limit">Note: PS1 MDEC allows &lt;= 65,535 words/frame (~720x416 safe max; up to 1280x768 for STR2/SBS2 HD). Standard STR/STRCD/STRV enforce the CD-ROM bitrate budget.</string>
+    <string name="native_missing_title">Native Library Not Built Yet</string>
+    <string name="native_missing_body">libpsxavenc.so requires cross-compiled FFmpeg libraries. Run ./scripts/build_ffmpeg_android.sh with Android NDK, then rebuild the APK.</string>
+
+    <string name="btn_start_encode">Start Native Encode</string>
+    <string name="btn_cancel_encode">Cancel Encode</string>
+    <string name="btn_clear_log">Clear</string>
+    <string name="btn_copy_cli">Copy</string>
+    <string name="btn_share_output">Share Output</string>
+
+    <string name="status_idle">Ready</string>
+    <string name="status_staging">Staging SAF input to seekable cache…</string>
+    <string name="status_encoding">Processing in libpsxavenc.so…</string>
+    <string name="status_writing_output">Writing output to SAF destination…</string>
+    <string name="status_completed">Completed</string>
+    <string name="status_cancelled">Cancelled</string>
+    <string name="status_error">Failed</string>
+
+    <string name="metric_frames">Frames / Units</string>
+    <string name="metric_written">Output Written</string>
+    <string name="metric_speed">Speed</string>
+    <string name="metric_quant">Avg Q-Scale</string>
+    <string name="metric_elapsed">Elapsed</string>
+    <string name="metric_progress">Progress</string>
+    <string name="metric_indeterminate">Live (unknown duration)</string>
+
+    <string name="empty_log_message">Native diagnostics from psxavenc-hd, CD-XA decoder, and FFmpeg will stream here in real time.</string>
+
+    <string name="notif_channel_name">PSXAVEnc HD Processing</string>
+    <string name="notif_channel_desc">Shows live progress while encoding or converting PlayStation 1 media files.</string>
+    <string name="notif_title_encoding">Encoding PS1 Media</string>
+    <string name="notif_title_converting">Converting PS1 Media</string>
+    <string name="notif_action_cancel">Cancel</string>
+
+    <string name="cd_app_icon">PSXAVEnc HD logo</string>
+    <string name="cd_pick_input">Select input media file</string>
+    <string name="cd_pick_output">Select output destination file</string>
+    <string name="cd_clear_logs">Clear native console logs</string>
+    <string name="cd_copy_logs">Copy native console logs</string>
+    <string name="cd_copy_command">Copy equivalent psxavenc command</string>
+    <string name="cd_share_output">Share completed output file</string>
+</resources>

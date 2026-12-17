@@ -1,0 +1,148 @@
+name: Cross-Compile FFmpeg for Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_version:
+        description: 'FFmpeg source release version'
+        required: true
+        default: '7.1.1'
+      api_level:
+        description: 'Android target minimum API level'
+        required: true
+        default: '24'
+  push:
+    paths:
+      - 'scripts/build_ffmpeg_android.sh'
+      - '.github/workflows/build-ffmpeg.yml'
+    branches:
+      - main
+      - master
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ffmpeg-abi:
+    name: Build FFmpeg (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Host Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            yasm \
+            nasm \
+            curl \
+            tar \
+            xz-utils
+
+      - name: Set up Android SDK & NDK
+        run: |
+          echo "=== Setting up Android NDK ==="
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+
+          # Locate sdkmanager dynamically
+          SDK_MGR=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$SDK_MGR" ] && [ -x "$SDK_MGR" ]; then
+            echo "Using sdkmanager: $SDK_MGR"
+            yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+          fi
+
+          # Check for existing NDK or install NDK 26.1.10909125
+          NDK_PATH="$SDK_ROOT/ndk/26.1.10909125"
+          if [ ! -d "$NDK_PATH" ] && [ -n "$SDK_MGR" ]; then
+            echo "Installing NDK 26.1.10909125 via sdkmanager..."
+            "$SDK_MGR" --install "ndk;26.1.10909125" || true
+          fi
+
+          if [ ! -d "$NDK_PATH" ]; then
+            NDK_PATH=$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+          fi
+
+          if [ -z "$NDK_PATH" ] || [ ! -d "$NDK_PATH" ]; then
+            echo "ERROR: Android NDK not found in $SDK_ROOT/ndk" >&2
+            exit 1
+          fi
+
+          echo "Using Android NDK: $NDK_PATH"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
+          echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
+
+      - name: Run FFmpeg Cross-Compilation Script
+        env:
+          FFMPEG_VERSION: ${{ github.event.inputs.ffmpeg_version || '7.1.1' }}
+          API_LEVEL: ${{ github.event.inputs.api_level || '24' }}
+          ABIS: ${{ matrix.abi }}
+          JOBS: 4
+        run: |
+          chmod +x scripts/build_ffmpeg_android.sh
+          ./scripts/build_ffmpeg_android.sh
+
+      - name: Verify Compiled Output
+        run: |
+          echo "=== Headers in app/src/main/cpp/ffmpeg/${{ matrix.abi }}/include ==="
+          ls -la "app/src/main/cpp/ffmpeg/${{ matrix.abi }}/include"
+          test -f "app/src/main/cpp/ffmpeg/${{ matrix.abi }}/include/libavcodec/avcodec.h"
+          echo "=== Libraries in app/src/main/cpp/ffmpeg/${{ matrix.abi }}/lib ==="
+          ls -la "app/src/main/cpp/ffmpeg/${{ matrix.abi }}/lib"
+          echo "=== Runtime .so in app/src/main/jniLibs/${{ matrix.abi }} ==="
+          ls -la "app/src/main/jniLibs/${{ matrix.abi }}"
+          test -f "app/src/main/jniLibs/${{ matrix.abi }}/libavcodec.so"
+
+      - name: Package ABI Artifacts
+        run: |
+          mkdir -p "staging/app/src/main/cpp/ffmpeg"
+          mkdir -p "staging/app/src/main/jniLibs"
+          cp -r "app/src/main/cpp/ffmpeg/${{ matrix.abi }}" "staging/app/src/main/cpp/ffmpeg/"
+          cp -r "app/src/main/jniLibs/${{ matrix.abi }}" "staging/app/src/main/jniLibs/"
+          tar -czf "ffmpeg-android-${{ matrix.abi }}.tar.gz" -C staging .
+          rm -rf staging
+
+      - name: Upload ABI Binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-android-${{ matrix.abi }}
+          path: ffmpeg-android-${{ matrix.abi }}.tar.gz
+          retention-days: 14
+
+  bundle-all-abis:
+    name: Bundle All ABIs Archive
+    needs: build-ffmpeg-abi
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all ABI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: abis-download
+
+      - name: Merge and Repackage
+        run: |
+          mkdir -p bundle
+          find abis-download -name "*.tar.gz" -print0 | while IFS= read -r -d '' tarball; do
+            echo "Extracting $tarball..."
+            tar -xzf "$tarball" -C bundle/
+          done
+          tar -czf ffmpeg-android-all-abis.tar.gz -C bundle .
+          ls -lh ffmpeg-android-all-abis.tar.gz
+
+      - name: Upload Complete Multi-ABI Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-android-all-abis
+          path: ffmpeg-android-all-abis.tar.gz
+          retention-days: 30
