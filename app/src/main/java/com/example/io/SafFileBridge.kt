@@ -2,7 +2,9 @@ package com.example.io
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.example.model.MediaFileSelection
 import java.io.File
@@ -44,6 +46,59 @@ object SafFileBridge {
         }
 
         return MediaFileSelection(uri = uri, displayName = name, sizeBytes = size)
+    }
+
+    fun takePersistableTreePermission(context: Context, treeUri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            context.contentResolver.takePersistableUriPermission(treeUri, flags)
+        } catch (_: SecurityException) {
+            // Some OEM document providers issue temporary grants without persistable support
+        }
+    }
+
+    fun queryTreeDisplayName(contentResolver: ContentResolver, treeUri: Uri): String {
+        val docId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Exception) {
+            return treeUri.lastPathSegment?.substringAfterLast(':') ?: "Selected Folder"
+        }
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        contentResolver.query(
+            docUri,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                if (idx >= 0 && !cursor.isNull(idx)) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        return docId.substringAfterLast('/').ifBlank { "Selected Folder" }
+    }
+
+    @Throws(IOException::class)
+    fun createOutputFileInTree(
+        context: Context,
+        treeUri: Uri,
+        mimeType: String,
+        fileName: String,
+    ): Pair<Uri, String> {
+        val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+        val createdUri = DocumentsContract.createDocument(
+            context.contentResolver,
+            parentDocUri,
+            mimeType,
+            fileName,
+        ) ?: throw IOException("Unable to create output file $fileName in selected folder")
+        val actualName = querySelection(context.contentResolver, createdUri).displayName
+        return createdUri to actualName
     }
 
     fun getWorkDir(context: Context): File {

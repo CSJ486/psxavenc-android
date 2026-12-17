@@ -1,7 +1,7 @@
 /*
-PSXAVEnc HD Android NDK — Real PlayStation 1 Media Converter
+PSXAVEnc Android NDK — Real PlayStation 1 Media Converter
 - .XA (2352B raw CD-XA, 2336B Mode 2 Form 2, RIFF-CDXA, or .STR audio track) -> High-Quality 16/24-bit PCM .WAV
-- .STR (2352B str2cd, 2336B str2, psxavenc-hd STRv2, or RIFF-CDXA .STR) -> Smooth Multi-Threaded .AVI + HQ PCM Audio
+- .STR (2352B str2cd, 2336B str2, STRv2, or RIFF-CDXA .STR) -> Smooth Multi-Threaded .AVI + HQ PCM Audio
 All progress, byte counts, frame counts, and speeds are reported genuinely from native decode/mux loops.
 */
 

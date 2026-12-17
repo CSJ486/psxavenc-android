@@ -80,11 +80,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.model.BatchItemStatus
 import com.example.model.ConverterMode
 import com.example.model.EncodeStatus
 import com.example.model.MainUiState
 import com.example.ui.components.AdvancedAndCliCard
 import com.example.ui.components.AudioOptionsCard
+import com.example.ui.components.BatchQueueCard
 import com.example.ui.components.ConverterPane
 import com.example.ui.components.FormatSelectorCard
 import com.example.ui.components.MediaIoCard
@@ -100,6 +102,12 @@ private const val TAB_ENCODE = 0
 private const val TAB_CONVERTER = 1
 private const val TAB_TELEMETRY = 2
 
+private enum class PendingStartMode {
+    SINGLE_ENCODE,
+    BATCH_ENCODE,
+    CONVERTER,
+}
+
 @Composable
 fun MainScreen(
     viewModel: MainViewModel = viewModel(),
@@ -113,7 +121,7 @@ fun MainScreen(
     var selectedTab by remember { mutableIntStateOf(TAB_ENCODE) }
     // Track which workspace (Encode = 0, Converter = 1) was last active for expanded mode & Telemetry dock
     var activeWorkspace by remember { mutableIntStateOf(TAB_ENCODE) }
-    var pendingStartIsConverter by remember { mutableStateOf(false) }
+    var pendingStartMode by remember { mutableStateOf(PendingStartMode.SINGLE_ENCODE) }
 
     BackHandler(enabled = selectedTab != TAB_ENCODE) {
         selectedTab = TAB_ENCODE
@@ -127,7 +135,7 @@ fun MainScreen(
         }
     }
 
-    // SAF Pickers — Encoder Tab
+    // SAF Pickers — Encoder Tab (Single + Batch)
     val openInputLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -141,6 +149,22 @@ fun MainScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.onOutputFileSelected(uri)
+        }
+    }
+
+    val addBatchFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.onBatchInputsAdded(uris)
+        }
+    }
+
+    val pickBatchFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onBatchOutputFolderSelected(uri)
         }
     }
 
@@ -173,24 +197,26 @@ fun MainScreen(
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
-        if (pendingStartIsConverter) {
-            viewModel.startConverting()
-        } else {
-            viewModel.startEncoding()
+        when (pendingStartMode) {
+            PendingStartMode.CONVERTER -> viewModel.startConverting()
+            PendingStartMode.BATCH_ENCODE -> viewModel.startBatchEncoding()
+            PendingStartMode.SINGLE_ENCODE -> viewModel.startEncoding()
         }
     }
 
-    val launchJobWithNotifCheck: (Boolean) -> Unit = { isConverter ->
-        pendingStartIsConverter = isConverter
+    val launchJobWithNotifCheck: (PendingStartMode) -> Unit = { mode ->
+        pendingStartMode = mode
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else if (isConverter) {
-            viewModel.startConverting()
         } else {
-            viewModel.startEncoding()
+            when (mode) {
+                PendingStartMode.CONVERTER -> viewModel.startConverting()
+                PendingStartMode.BATCH_ENCODE -> viewModel.startBatchEncoding()
+                PendingStartMode.SINGLE_ENCODE -> viewModel.startEncoding()
+            }
         }
     }
 
@@ -289,8 +315,9 @@ fun MainScreen(
                         StudioActionDock(
                             uiState = uiState,
                             isConverterContext = isConverterContext,
-                            onStartEncode = { launchJobWithNotifCheck(false) },
-                            onStartConvert = { launchJobWithNotifCheck(true) },
+                            onStartEncode = { launchJobWithNotifCheck(PendingStartMode.SINGLE_ENCODE) },
+                            onStartBatchEncode = { launchJobWithNotifCheck(PendingStartMode.BATCH_ENCODE) },
+                            onStartConvert = { launchJobWithNotifCheck(PendingStartMode.CONVERTER) },
                             onCancel = viewModel::cancelActiveJob,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         )
@@ -423,6 +450,10 @@ fun MainScreen(
                                 uiState = uiState,
                                 onPickInput = { openInputLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
                                 onPickOutput = { createOutputLauncher.launch(viewModel.suggestedOutputFileName()) },
+                                onAddBatchFiles = { addBatchFilesLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
+                                onPickBatchFolder = { pickBatchFolderLauncher.launch(null) },
+                                onRemoveBatchItem = viewModel::removeBatchItem,
+                                onClearBatchQueue = viewModel::clearBatchQueue,
                                 onSelectFormat = viewModel::updateFormat,
                                 onUpdateConfig = viewModel::updateConfig,
                                 onCopyCli = onCopyCli,
@@ -449,14 +480,17 @@ fun MainScreen(
                         StudioActionDock(
                             uiState = uiState,
                             isConverterContext = isConverterContext,
-                            onStartEncode = { launchJobWithNotifCheck(false) },
-                            onStartConvert = { launchJobWithNotifCheck(true) },
+                            onStartEncode = { launchJobWithNotifCheck(PendingStartMode.SINGLE_ENCODE) },
+                            onStartBatchEncode = { launchJobWithNotifCheck(PendingStartMode.BATCH_ENCODE) },
+                            onStartConvert = { launchJobWithNotifCheck(PendingStartMode.CONVERTER) },
                             onCancel = viewModel::cancelActiveJob,
                         )
                         TelemetryDashboardCard(
                             status = uiState.status,
                             progress = uiState.progress,
                             activeJobLabel = uiState.activeJobLabel,
+                            batchQueue = uiState.batchQueue,
+                            batchActiveIndex = uiState.batchActiveIndex,
                             onShareOutput = onShareOutput,
                         )
                         NativeConsoleCard(
@@ -479,6 +513,10 @@ fun MainScreen(
                                 uiState = uiState,
                                 onPickInput = { openInputLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
                                 onPickOutput = { createOutputLauncher.launch(viewModel.suggestedOutputFileName()) },
+                                onAddBatchFiles = { addBatchFilesLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
+                                onPickBatchFolder = { pickBatchFolderLauncher.launch(null) },
+                                onRemoveBatchItem = viewModel::removeBatchItem,
+                                onClearBatchQueue = viewModel::clearBatchQueue,
                                 onSelectFormat = viewModel::updateFormat,
                                 onUpdateConfig = viewModel::updateConfig,
                                 onCopyCli = onCopyCli,
@@ -520,6 +558,8 @@ fun MainScreen(
                                     status = uiState.status,
                                     progress = uiState.progress,
                                     activeJobLabel = uiState.activeJobLabel,
+                                    batchQueue = uiState.batchQueue,
+                                    batchActiveIndex = uiState.batchActiveIndex,
                                     onShareOutput = onShareOutput,
                                 )
                                 NativeConsoleCard(
@@ -641,6 +681,10 @@ private fun ConfigurationPane(
     uiState: MainUiState,
     onPickInput: () -> Unit,
     onPickOutput: () -> Unit,
+    onAddBatchFiles: () -> Unit,
+    onPickBatchFolder: () -> Unit,
+    onRemoveBatchItem: (Long) -> Unit,
+    onClearBatchQueue: () -> Unit,
     onSelectFormat: (com.example.model.PsxFormat) -> Unit,
     onUpdateConfig: ((com.example.model.EncoderConfig) -> com.example.model.EncoderConfig) -> Unit,
     onCopyCli: (String) -> Unit,
@@ -668,6 +712,17 @@ private fun ConfigurationPane(
             enabled = editable,
             onPickInput = onPickInput,
             onPickOutput = onPickOutput,
+        )
+
+        BatchQueueCard(
+            queue = uiState.batchQueue,
+            outputFolder = uiState.batchOutputFolder,
+            activeIndex = uiState.batchActiveIndex,
+            enabled = editable,
+            onAddFiles = onAddBatchFiles,
+            onPickFolder = onPickBatchFolder,
+            onRemoveItem = onRemoveBatchItem,
+            onClearQueue = onClearBatchQueue,
         )
 
         FormatSelectorCard(
@@ -710,6 +765,7 @@ private fun StudioActionDock(
     uiState: MainUiState,
     isConverterContext: Boolean,
     onStartEncode: () -> Unit,
+    onStartBatchEncode: () -> Unit,
     onStartConvert: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
@@ -774,10 +830,14 @@ private fun StudioActionDock(
             )
         }
     } else {
-        val canEncode = uiState.inputFile != null && uiState.outputFile != null
+        val pendingBatchCount = uiState.batchQueue.count { it.status == BatchItemStatus.PENDING }
+        val batchReady = pendingBatchCount > 0 && uiState.batchOutputFolder != null
+        val singleReady = uiState.inputFile != null && uiState.outputFile != null
+        val useBatchMode = batchReady || (pendingBatchCount > 0 && !singleReady)
+
         Button(
-            onClick = onStartEncode,
-            enabled = canEncode,
+            onClick = if (useBatchMode) onStartBatchEncode else onStartEncode,
+            enabled = if (useBatchMode) batchReady else singleReady,
             modifier = modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
@@ -796,7 +856,11 @@ private fun StudioActionDock(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = stringResource(R.string.btn_start_encode),
+                text = if (useBatchMode) {
+                    stringResource(R.string.btn_start_batch_encode, pendingBatchCount)
+                } else {
+                    stringResource(R.string.btn_start_encode)
+                },
                 style = MaterialTheme.typography.labelLarge,
             )
         }

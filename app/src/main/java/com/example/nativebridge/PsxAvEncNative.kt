@@ -20,7 +20,7 @@ interface PsxAvEncCallback {
 }
 
 /**
- * JNI bridge to libpsxavenc.so (ggieggie/psxavenc-hd Android NDK port).
+ * JNI bridge to libpsxavenc.so (PSXAVEnc Android NDK engine).
  */
 object PsxAvEncNative {
 
@@ -90,6 +90,7 @@ object PsxAvEncNative {
     // Video STR quality presets (matching common.h)
     const val VIDEO_QUALITY_HIGH = 0
     const val VIDEO_QUALITY_MEDIUM = 1
+    const val VIDEO_QUALITY_LOW = 2
 
     // BS video codecs (matching common.h)
     const val BS_CODEC_V2 = 0

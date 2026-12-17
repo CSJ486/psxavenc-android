@@ -166,8 +166,10 @@ static int compute_phone_safe_threads(void)
 {
 	long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
 	if (ncpu <= 2) return 1;
-	// Cap FFmpeg decoder at 2 threads so it stays fast without competing with MDEC + Android UI cores
-	return 2;
+	int threads = (int)(ncpu / 2);
+	if (threads < 2) threads = 2;
+	if (threads > 4) threads = 4;
+	return threads;
 }
 
 static bool ensure_audio_append_space(settings_t *settings, size_t extra_samples_with_pad)
@@ -483,9 +485,11 @@ bool open_av_data(const char *filename, settings_t *settings, bool use_audio, bo
 			if (settings->video_height < 16) settings->video_height = 16;
 		}
 
-		// High uses SWS_BICUBIC (zero grain/aliasing); Medium uses smooth SWS_BILINEAR.
+		// High uses sharp Lanczos downscaling; Medium & Low use smooth Bicubic (avoids bilinear stair-stepping/blocking).
 		// Outputting YUV420P uses FFmpeg NEON fast-paths cleanly with zero NV21 chroma packing.
-		int sws_flags = (settings->video_quality == PSX_VIDEO_QUALITY_MEDIUM) ? SWS_BILINEAR : SWS_BICUBIC;
+		int sws_flags = (settings->video_quality == PSX_VIDEO_QUALITY_HIGH)
+			? (SWS_LANCZOS | SWS_ACCURATE_RND)
+			: (SWS_BICUBIC | SWS_ACCURATE_RND);
 		av->scaler = sws_getContext(
 			av->video_codec_context->width,
 			av->video_codec_context->height,
@@ -503,10 +507,16 @@ bool open_av_data(const char *filename, settings_t *settings, bool use_audio, bo
 			return false;
 		}
 
-		// Match MDEC full-range ITU-R BT.601 color space (from upstream psxavenc)
+		// Match MDEC full-range ITU-R BT.601 color space, defaulting unspecified HD streams to BT.709
+		int src_cs = av->video_codec_context->colorspace;
+		if (src_cs == AVCOL_SPC_UNSPECIFIED) {
+			src_cs = (av->video_codec_context->height >= 720 || av->video_codec_context->width >= 1280)
+				? SWS_CS_ITU709
+				: SWS_CS_ITU601;
+		}
 		sws_setColorspaceDetails(
 			av->scaler,
-			sws_getCoefficients(av->video_codec_context->colorspace),
+			sws_getCoefficients(src_cs),
 			av->video_codec_context->color_range == AVCOL_RANGE_JPEG,
 			sws_getCoefficients(SWS_CS_ITU601),
 			1,

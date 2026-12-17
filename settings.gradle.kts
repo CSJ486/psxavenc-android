@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "PSXAVEncHD"
+rootProject.name = "PSXAVEnc"
 
 include(":app")

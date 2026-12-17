@@ -4,7 +4,7 @@ import android.net.Uri
 import com.example.nativebridge.PsxAvEncNative
 
 /**
- * All 13 output formats supported by the merged psxavenc-hd + WonderfulToolchain/psxavenc engine
+ * All 13 output formats supported by the PSXAVEnc native engine
  * (matching common.h NUM_FORMATS = 13).
  */
 enum class PsxFormat(
@@ -265,6 +265,11 @@ enum class StrVideoQuality(
         label = "Medium",
         subtitle = "Faster & compact (q4)",
     ),
+    LOW(
+        nativeMode = PsxAvEncNative.VIDEO_QUALITY_LOW,
+        label = "Low",
+        subtitle = "Compact size (q8)",
+    ),
 }
 
 enum class BsVideoCodec(
@@ -330,7 +335,7 @@ data class EncoderConfig(
     val swscaleOptions: String = "",
 ) {
     /**
-     * Generates the exact equivalent psxavenc-hd / upstream psxavenc CLI invocation.
+     * Generates the exact equivalent psxavenc CLI invocation.
      */
     fun toCliPreview(inputName: String?, outputName: String?): String {
         val parts = mutableListOf("psxavenc")
@@ -495,7 +500,31 @@ data class EncodingProgress(
     val percentage: Float = -1f, // -1f means honest indeterminate (unknown duration/frames)
     val avgQuantScale: Double = 0.0,
     val encodingSpeed: Double = 0.0,
+    val encodingFps: Double = 0.0,
     val elapsedMs: Long = 0L,
+    val estimatedRemainingMs: Long = -1L,
+)
+
+enum class BatchItemStatus {
+    PENDING,
+    PROCESSING,
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+}
+
+data class BatchQueueItem(
+    val id: Long,
+    val input: MediaFileSelection,
+    val status: BatchItemStatus = BatchItemStatus.PENDING,
+    val outputName: String? = null,
+    val outputBytes: Long? = null,
+    val errorMessage: String? = null,
+)
+
+data class BatchOutputFolder(
+    val treeUri: Uri,
+    val displayName: String,
 )
 
 data class LogEntry(
@@ -516,7 +545,7 @@ enum class ConverterMode(
     STR_TO_AVI(
         label = ".STR → .AVI (Video)",
         shortBadge = "STR → AVI",
-        description = "Decode PlayStation MDEC .STR video (retail & psxavenc-hd 2352B/2336B) + HQ resampled XA audio to AVI.",
+        description = "Decode PlayStation MDEC .STR video (retail & PSXAVEnc 2352B/2336B) + HQ resampled XA audio to AVI.",
         inputHint = "Tap to choose .STR video file",
         outputExtension = "avi",
         outputMimeType = "video/x-msvideo",
@@ -577,6 +606,9 @@ data class MainUiState(
     val inputFile: MediaFileSelection? = null,
     val outputFile: MediaFileSelection? = null,
     val config: EncoderConfig = EncoderConfig(),
+    val batchQueue: List<BatchQueueItem> = emptyList(),
+    val batchOutputFolder: BatchOutputFolder? = null,
+    val batchActiveIndex: Int = -1,
     val converterInputFile: MediaFileSelection? = null,
     val converterOutputFile: MediaFileSelection? = null,
     val converterConfig: ConverterConfig = ConverterConfig(),

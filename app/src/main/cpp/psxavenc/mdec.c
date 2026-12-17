@@ -26,6 +26,13 @@ freely, subject to the following restrictions:
 #include <sys/resource.h>
 #include "common.h"
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define PSX_HAS_NEON 1
+#else
+#define PSX_HAS_NEON 0
+#endif
+
 enum {
 	INDEX_CR = 0,
 	INDEX_CB = 1,
@@ -35,7 +42,9 @@ enum {
 // high 8 bits = bit count, low 24 bits = value
 static uint32_t huffman_encoding_map[0x10000];
 static uint32_t dc_huffman_encoding_map[0x200 * 3];
-static float inv_quant_dec[64];
+static float inv_quant_dec_zz[64];
+static float dz_luma_zz[64] __attribute__((aligned(16)));
+static float dz_chroma_zz[64] __attribute__((aligned(16)));
 static pthread_once_t dct_init_once = PTHREAD_ONCE_INIT;
 
 #define HUFFMAN_CODE(bits, value) (((uint32_t)(bits) << 24) | (uint32_t)(value))
@@ -286,15 +295,133 @@ static void init_dct_data(void)
 
 	for (int i = 0; i < 64; i++)
 	{
-		inv_quant_dec[i] = 1.0f / (float)quant_dec[i];
+		inv_quant_dec_zz[i] = 1.0f / (float)quant_dec[dct_zagzig_table[i]];
+
+		// Perceptual deadzone thresholds in zig-zag order for CD-budget formats:
+		// zero bias on DC & low frequencies preserves smooth gradients cleanly,
+		// gentle HF thresholding suppresses invisible +/-1 ringing that wastes bits.
+		if (i < 12)
+			dz_luma_zz[i] = 0.0f;
+		else if (i < 32)
+			dz_luma_zz[i] = 0.56f;
+		else
+			dz_luma_zz[i] = 0.64f;
+
+		if (i < 6)
+			dz_chroma_zz[i] = 0.0f;
+		else if (i < 24)
+			dz_chroma_zz[i] = 0.62f;
+		else
+			dz_chroma_zz[i] = 0.74f;
 	}
 }
 
+static inline void store_zigzag_block(float * restrict dst_zz, const float * restrict src_dct)
+{
+	for (int i = 0; i < 64; i++)
+	{
+		dst_zz[i] = src_dct[dct_zagzig_table[i]];
+	}
+}
+
+#if PSX_HAS_NEON
+
+static inline void neon_transpose_4x4(
+	float32x4_t *r0,
+	float32x4_t *r1,
+	float32x4_t *r2,
+	float32x4_t *r3
+)
+{
+	float32x4x2_t t01 = vtrnq_f32(*r0, *r1);
+	float32x4x2_t t23 = vtrnq_f32(*r2, *r3);
+	*r0 = vcombine_f32(vget_low_f32(t01.val[0]), vget_low_f32(t23.val[0]));
+	*r1 = vcombine_f32(vget_low_f32(t01.val[1]), vget_low_f32(t23.val[1]));
+	*r2 = vcombine_f32(vget_high_f32(t01.val[0]), vget_high_f32(t23.val[0]));
+	*r3 = vcombine_f32(vget_high_f32(t01.val[1]), vget_high_f32(t23.val[1]));
+}
+
+static inline void neon_transpose_8x8(float32x4_t L[8], float32x4_t H[8])
+{
+	neon_transpose_4x4(&L[0], &L[1], &L[2], &L[3]);
+	neon_transpose_4x4(&L[4], &L[5], &L[6], &L[7]);
+	neon_transpose_4x4(&H[0], &H[1], &H[2], &H[3]);
+	neon_transpose_4x4(&H[4], &H[5], &H[6], &H[7]);
+
+	// Swap bottom-left 4x4 (L[4..7]) with top-right 4x4 (H[0..3])
+	for (int i = 0; i < 4; i++)
+	{
+		float32x4_t tmp = L[4 + i];
+		L[4 + i] = H[i];
+		H[i] = tmp;
+	}
+}
+
+static inline void neon_dct_1d_cols(float32x4_t r[8])
+{
+	const float32x4_t c1 = vdupq_n_f32(MDEC_C1);
+	const float32x4_t c2 = vdupq_n_f32(MDEC_C2);
+	const float32x4_t c3 = vdupq_n_f32(MDEC_C3);
+	const float32x4_t c4 = vdupq_n_f32(MDEC_C4);
+	const float32x4_t c5 = vdupq_n_f32(MDEC_C5);
+	const float32x4_t c6 = vdupq_n_f32(MDEC_C6);
+	const float32x4_t c7 = vdupq_n_f32(MDEC_C7);
+
+	float32x4_t s0 = vaddq_f32(r[0], r[7]);
+	float32x4_t d0 = vsubq_f32(r[0], r[7]);
+	float32x4_t s1 = vaddq_f32(r[1], r[6]);
+	float32x4_t d1 = vsubq_f32(r[1], r[6]);
+	float32x4_t s2 = vaddq_f32(r[2], r[5]);
+	float32x4_t d2 = vsubq_f32(r[2], r[5]);
+	float32x4_t s3 = vaddq_f32(r[3], r[4]);
+	float32x4_t d3 = vsubq_f32(r[3], r[4]);
+
+	float32x4_t a0 = vaddq_f32(s0, s3);
+	float32x4_t b0 = vsubq_f32(s0, s3);
+	float32x4_t a1 = vaddq_f32(s1, s2);
+	float32x4_t b1 = vsubq_f32(s1, s2);
+
+	r[0] = vmulq_f32(c4, vaddq_f32(a0, a1));
+	r[4] = vmulq_f32(c4, vsubq_f32(a0, a1));
+	r[2] = vmlaq_f32(vmulq_f32(c2, b0), c6, b1);
+	r[6] = vmlsq_f32(vmulq_f32(c6, b0), c2, b1);
+
+	r[1] = vmlaq_f32(vmlaq_f32(vmlaq_f32(vmulq_f32(c1, d0), c3, d1), c5, d2), c7, d3);
+	r[3] = vmlsq_f32(vmlsq_f32(vmlsq_f32(vmulq_f32(c3, d0), c7, d1), c1, d2), c5, d3);
+	r[5] = vmlaq_f32(vmlaq_f32(vmlsq_f32(vmulq_f32(c5, d0), c1, d1), c7, d2), c3, d3);
+	r[7] = vmlsq_f32(vmlaq_f32(vmlsq_f32(vmulq_f32(c7, d0), c5, d1), c3, d2), c1, d3);
+}
+
+static inline void transform_dct_block_to_zz_neon(
+	float32x4_t L[8],
+	float32x4_t H[8],
+	float * restrict dst_zz
+)
+{
+	float dct_tmp[64] __attribute__((aligned(16)));
+
+	neon_dct_1d_cols(L);
+	neon_dct_1d_cols(H);
+	neon_transpose_8x8(L, H);
+	neon_dct_1d_cols(L);
+	neon_dct_1d_cols(H);
+	neon_transpose_8x8(L, H);
+
+	for (int v = 0; v < 8; v++)
+	{
+		vst1q_f32(dct_tmp + v * 8 + 0, L[v]);
+		vst1q_f32(dct_tmp + v * 8 + 4, H[v]);
+	}
+
+	store_zigzag_block(dst_zz, dct_tmp);
+}
+
+#else
+
 /*
- * Fast 2D separable even/odd butterfly DCT matching PlayStation MDEC dct_scale_table.
- * Eliminates all float divisions and reduces multiplies by ~3x compared to naive matrix multiply.
+ * Scalar fallback: Fast 2D separable even/odd butterfly DCT matching PlayStation MDEC dct_scale_table.
  */
-static inline void transform_dct_block_fast(float * restrict block)
+static inline void transform_dct_block_fast_to_zz(float * restrict block, float * restrict dst_zz)
 {
 	float mid[64];
 
@@ -343,15 +470,19 @@ static inline void transform_dct_block_fast(float * restrict block)
 		block[5 * 8 + j] = MDEC_C5 * d0 - MDEC_C1 * d1 + MDEC_C7 * d2 + MDEC_C3 * d3;
 		block[7 * 8 + j] = MDEC_C7 * d0 - MDEC_C5 * d1 + MDEC_C3 * d2 - MDEC_C1 * d3;
 	}
+
+	store_zigzag_block(dst_zz, block);
 }
+
+#endif
 
 /* ============================================================================
  * Phone-Safe Persistent Thread Pool for DCT & Bitstream Quantize+RLE+Huffman
- * Uses at most half the device's cores (capped at 4) at nice +6 priority so
- * encoding flies while keeping Android UI & touch response completely freeze-free.
+ * Scales dynamically up to 6 threads (ncpu - 2) at nice +6 priority so encoding
+ * saturates big/little cores rapidly while keeping Android UI responsive.
  * ============================================================================ */
 
-#define MDEC_MAX_WORKERS 3
+#define MDEC_MAX_WORKERS 5
 #define MDEC_MAX_SLICES (MDEC_MAX_WORKERS + 1)
 
 typedef enum {
@@ -385,6 +516,9 @@ typedef struct {
 	int mb_h;
 	float * const *dct_lists;
 	const float *qmul_zz;
+	bool use_deadzone;
+	int luma_shed_cutoff;
+	int chroma_shed_cutoff;
 	bool check_uncomp_limit;
 } mdec_encode_job_t;
 
@@ -417,6 +551,10 @@ static void run_dct_column_slice(const mdec_dct_job_t *job, int fx_start, int fx
 	const int chroma_pitch = job->chroma_pitch;
 	const int mb_h = job->mb_h;
 
+#if PSX_HAS_NEON
+	const float32x4_t bias128 = vdupq_n_f32(128.0f);
+#endif
+
 	for (int fx = fx_start; fx < fx_end; fx++)
 	{
 		const int cx_base = fx * 8;
@@ -426,15 +564,64 @@ static void run_dct_column_slice(const mdec_dct_job_t *job, int fx_start, int fx
 		{
 			// Column-major order (fx * mb_h + fy) matches MDEC bitstream traversal sequentially
 			const int block_offs = 64 * (fx * mb_h + fy);
-			float *b0 = job->dct_lists[0] + block_offs;
-			float *b1 = job->dct_lists[1] + block_offs;
-			float *b2 = job->dct_lists[2] + block_offs;
-			float *b3 = job->dct_lists[3] + block_offs;
-			float *b4 = job->dct_lists[4] + block_offs;
-			float *b5 = job->dct_lists[5] + block_offs;
+			float * restrict b0 = job->dct_lists[0] + block_offs;
+			float * restrict b1 = job->dct_lists[1] + block_offs;
+			float * restrict b2 = job->dct_lists[2] + block_offs;
+			float * restrict b3 = job->dct_lists[3] + block_offs;
+			float * restrict b4 = job->dct_lists[4] + block_offs;
+			float * restrict b5 = job->dct_lists[5] + block_offs;
 
 			const int cy_base = fy * 8;
 			const int ly_base = fy * 16;
+
+#if PSX_HAS_NEON
+			float32x4_t L0[8], H0[8];
+			float32x4_t L1[8], H1[8];
+			float32x4_t L2[8], H2[8];
+			float32x4_t L3[8], H3[8];
+			float32x4_t L4[8], H4[8];
+			float32x4_t L5[8], H5[8];
+
+			for (int y = 0; y < 8; y++)
+			{
+				const uint8_t *v_row = v_plane + chroma_pitch * (cy_base + y) + cx_base;
+				const uint8_t *u_row = u_plane + chroma_pitch * (cy_base + y) + cx_base;
+				const uint8_t *y_top = y_plane + luma_pitch * (ly_base + y) + lx_base;
+				const uint8_t *y_bot = y_plane + luma_pitch * (ly_base + y + 8) + lx_base;
+
+				uint16x8_t v16 = vmovl_u8(vld1_u8(v_row));
+				L0[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(v16))), bias128);
+				H0[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(v16))), bias128);
+
+				uint16x8_t u16 = vmovl_u8(vld1_u8(u_row));
+				L1[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16))), bias128);
+				H1[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(u16))), bias128);
+
+				uint8x16_t yt = vld1q_u8(y_top);
+				uint16x8_t yt_lo = vmovl_u8(vget_low_u8(yt));
+				uint16x8_t yt_hi = vmovl_u8(vget_high_u8(yt));
+				L2[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(yt_lo))), bias128);
+				H2[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(yt_lo))), bias128);
+				L3[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(yt_hi))), bias128);
+				H3[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(yt_hi))), bias128);
+
+				uint8x16_t yb = vld1q_u8(y_bot);
+				uint16x8_t yb_lo = vmovl_u8(vget_low_u8(yb));
+				uint16x8_t yb_hi = vmovl_u8(vget_high_u8(yb));
+				L4[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(yb_lo))), bias128);
+				H4[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(yb_lo))), bias128);
+				L5[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(yb_hi))), bias128);
+				H5[y] = vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(yb_hi))), bias128);
+			}
+
+			transform_dct_block_to_zz_neon(L0, H0, b0);
+			transform_dct_block_to_zz_neon(L1, H1, b1);
+			transform_dct_block_to_zz_neon(L2, H2, b2);
+			transform_dct_block_to_zz_neon(L3, H3, b3);
+			transform_dct_block_to_zz_neon(L4, H4, b4);
+			transform_dct_block_to_zz_neon(L5, H5, b5);
+#else
+			float tmp0[64], tmp1[64], tmp2[64], tmp3[64], tmp4[64], tmp5[64];
 
 			for (int y = 0; y < 8; y++)
 			{
@@ -446,21 +633,22 @@ static void run_dct_column_slice(const mdec_dct_job_t *job, int fx_start, int fx
 
 				for (int x = 0; x < 8; x++)
 				{
-					b0[row_off + x] = (float)v_row[x] - 128.0f;
-					b1[row_off + x] = (float)u_row[x] - 128.0f;
-					b2[row_off + x] = (float)y_top[x] - 128.0f;
-					b3[row_off + x] = (float)y_top[x + 8] - 128.0f;
-					b4[row_off + x] = (float)y_bot[x] - 128.0f;
-					b5[row_off + x] = (float)y_bot[x + 8] - 128.0f;
+					tmp0[row_off + x] = (float)v_row[x] - 128.0f;
+					tmp1[row_off + x] = (float)u_row[x] - 128.0f;
+					tmp2[row_off + x] = (float)y_top[x] - 128.0f;
+					tmp3[row_off + x] = (float)y_top[x + 8] - 128.0f;
+					tmp4[row_off + x] = (float)y_bot[x] - 128.0f;
+					tmp5[row_off + x] = (float)y_bot[x + 8] - 128.0f;
 				}
 			}
 
-			transform_dct_block_fast(b0);
-			transform_dct_block_fast(b1);
-			transform_dct_block_fast(b2);
-			transform_dct_block_fast(b3);
-			transform_dct_block_fast(b4);
-			transform_dct_block_fast(b5);
+			transform_dct_block_fast_to_zz(tmp0, b0);
+			transform_dct_block_fast_to_zz(tmp1, b1);
+			transform_dct_block_fast_to_zz(tmp2, b2);
+			transform_dct_block_fast_to_zz(tmp3, b3);
+			transform_dct_block_fast_to_zz(tmp4, b4);
+			transform_dct_block_fast_to_zz(tmp5, b5);
+#endif
 		}
 	}
 }
@@ -534,10 +722,10 @@ static mdec_thread_pool_t *mdec_get_or_create_pool(vid_encoder_state_t *state, i
 	}
 
 	long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-	// Total active DCT threads = num_workers + 1 (caller). Keep <= half of device cores, max 4 total.
-	int target_total = (int)(ncpu / 2);
+	// Leave ~2 cores for Android UI & FFmpeg decoder, up to 6 concurrent MDEC threads
+	int target_total = (ncpu > 3) ? (int)(ncpu - 2) : (int)ncpu;
 	if (target_total < 2) target_total = 2;
-	if (target_total > 4) target_total = 4;
+	if (target_total > (MDEC_MAX_WORKERS + 1)) target_total = MDEC_MAX_WORKERS + 1;
 	if (mb_w < 8) target_total = 1;
 
 	int num_workers = target_total - 1;
@@ -648,7 +836,7 @@ static bool mdec_ensure_slice_buffers(mdec_thread_pool_t *pool, int total_slices
 }
 
 /* ============================================================================
- * Fast 64-bit Bitstream Writer & Single-Pass Quantize+RLE+Huffman Block Coder
+ * Fast 64-bit Bitstream Writer & NEON-Vectorized Quantize+RLE+Huffman Block Coder
  * ============================================================================ */
 
 typedef struct {
@@ -774,14 +962,81 @@ static inline int clamp_mdec_coeff(int v)
 	return v;
 }
 
-static inline bool encode_dct_block_fast_v2(
-	fast_bitwriter_t * restrict bw,
-	const float * restrict block,
-	const float * restrict qmul_zz
+static inline void quantize_block_zz(
+	const float * restrict block_zz,
+	const float * restrict qmul_zz,
+	const float * restrict dz_zz,
+	int shed_cutoff,
+	int32_t out_q[64]
 )
 {
-	int dc = clamp_mdec_coeff((int)lrintf(block[0] * qmul_zz[0]));
-	if (!bw_put_bits(bw, 10, (uint32_t)(dc & 0x3FF)))
+#if PSX_HAS_NEON
+	const int32x4_t min_v = vdupq_n_s32(-0x200);
+	const int32x4_t max_v = vdupq_n_s32(+0x1FE);
+#ifndef __aarch64__
+	const float32x4_t zero = vdupq_n_f32(0.0f);
+	const float32x4_t pos_half = vdupq_n_f32(0.5f);
+	const float32x4_t neg_half = vdupq_n_f32(-0.5f);
+#endif
+	for (int i = 0; i < 64; i += 4)
+	{
+		float32x4_t v = vmulq_f32(vld1q_f32(block_zz + i), vld1q_f32(qmul_zz + i));
+		if (dz_zz != NULL)
+		{
+			float32x4_t abs_v = vabsq_f32(v);
+			uint32x4_t keep = vcgeq_f32(abs_v, vld1q_f32(dz_zz + i));
+			v = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(v), keep));
+		}
+#ifdef __aarch64__
+		int32x4_t qi = vcvtnq_s32_f32(v);
+#else
+		uint32x4_t is_neg = vcltq_f32(v, zero);
+		float32x4_t rounded = vaddq_f32(v, vbslq_f32(is_neg, neg_half, pos_half));
+		int32x4_t qi = vcvtq_s32_f32(rounded);
+#endif
+		qi = vmaxq_s32(qi, min_v);
+		qi = vminq_s32(qi, max_v);
+		vst1q_s32(out_q + i, qi);
+	}
+#else
+	for (int i = 0; i < 64; i++)
+	{
+		float v = block_zz[i] * qmul_zz[i];
+		if (dz_zz != NULL && fabsf(v) < dz_zz[i])
+		{
+			out_q[i] = 0;
+		}
+		else
+		{
+			out_q[i] = clamp_mdec_coeff((int)lrintf(v));
+		}
+	}
+#endif
+
+	if (shed_cutoff < 64)
+	{
+		for (int i = shed_cutoff; i < 64; i++)
+		{
+			if (out_q[i] == 1 || out_q[i] == -1)
+			{
+				out_q[i] = 0;
+			}
+		}
+	}
+}
+
+static inline bool encode_dct_block_fast_v2(
+	fast_bitwriter_t * restrict bw,
+	const float * restrict block_zz,
+	const float * restrict qmul_zz,
+	const float * restrict dz_zz,
+	int shed_cutoff
+)
+{
+	int32_t qcoeff[64] __attribute__((aligned(16)));
+	quantize_block_zz(block_zz, qmul_zz, dz_zz, shed_cutoff, qcoeff);
+
+	if (!bw_put_bits(bw, 10, (uint32_t)(qcoeff[0] & 0x3FF)))
 	{
 		return false;
 	}
@@ -789,8 +1044,7 @@ static inline bool encode_dct_block_fast_v2(
 	int zeroes = 0;
 	for (int i = 1; i < 64; i++)
 	{
-		int ri = dct_zagzig_table[i];
-		int v = clamp_mdec_coeff((int)lrintf(block[ri] * qmul_zz[i]));
+		int v = qcoeff[i];
 		if (v == 0)
 		{
 			zeroes++;
@@ -818,14 +1072,19 @@ static inline bool encode_dct_block_fast_v2(
 
 static inline bool encode_dct_block_fast_v3(
 	fast_bitwriter_t * restrict bw,
-	const float * restrict block,
+	const float * restrict block_zz,
 	const float * restrict qmul_zz,
+	const float * restrict dz_zz,
+	int shed_cutoff,
 	int index,
 	int last_dc_values[3],
 	int video_codec
 )
 {
-	int dc = clamp_mdec_coeff((int)lrintf(block[0] * qmul_zz[0]));
+	int32_t qcoeff[64] __attribute__((aligned(16)));
+	quantize_block_zz(block_zz, qmul_zz, dz_zz, shed_cutoff, qcoeff);
+
+	int dc = qcoeff[0];
 	int diff = dc - last_dc_values[index];
 	int delta = (diff >= 0) ? ((diff + 2) >> 2) : -((-diff + 2) >> 2);
 	last_dc_values[index] += delta * 4;
@@ -847,8 +1106,7 @@ static inline bool encode_dct_block_fast_v3(
 	int zeroes = 0;
 	for (int i = 1; i < 64; i++)
 	{
-		int ri = dct_zagzig_table[i];
-		int v = clamp_mdec_coeff((int)lrintf(block[ri] * qmul_zz[i]));
+		int v = qcoeff[i];
 		if (v == 0)
 		{
 			zeroes++;
@@ -876,12 +1134,16 @@ static inline bool encode_dct_block_fast_v3(
 
 static inline bool encode_dct_block_slice_v2(
 	mdec_slice_out_t * restrict sbw,
-	const float * restrict block,
-	const float * restrict qmul_zz
+	const float * restrict block_zz,
+	const float * restrict qmul_zz,
+	const float * restrict dz_zz,
+	int shed_cutoff
 )
 {
-	int dc = clamp_mdec_coeff((int)lrintf(block[0] * qmul_zz[0]));
-	if (!sbw_put_bits(sbw, 10, (uint32_t)(dc & 0x3FF)))
+	int32_t qcoeff[64] __attribute__((aligned(16)));
+	quantize_block_zz(block_zz, qmul_zz, dz_zz, shed_cutoff, qcoeff);
+
+	if (!sbw_put_bits(sbw, 10, (uint32_t)(qcoeff[0] & 0x3FF)))
 	{
 		return false;
 	}
@@ -889,8 +1151,7 @@ static inline bool encode_dct_block_slice_v2(
 	int zeroes = 0;
 	for (int i = 1; i < 64; i++)
 	{
-		int ri = dct_zagzig_table[i];
-		int v = clamp_mdec_coeff((int)lrintf(block[ri] * qmul_zz[i]));
+		int v = qcoeff[i];
 		if (v == 0)
 		{
 			zeroes++;
@@ -926,6 +1187,10 @@ static void run_encode_column_slice(const mdec_encode_job_t *job, int fx_start, 
 
 	const int mb_h = job->mb_h;
 	const float *qmul_zz = job->qmul_zz;
+	const float *dz_c = job->use_deadzone ? dz_chroma_zz : NULL;
+	const float *dz_y = job->use_deadzone ? dz_luma_zz : NULL;
+	const int cut_c = job->chroma_shed_cutoff;
+	const int cut_y = job->luma_shed_cutoff;
 
 	for (int fx = fx_start; fx < fx_end; fx++)
 	{
@@ -934,7 +1199,9 @@ static void run_encode_column_slice(const mdec_encode_job_t *job, int fx_start, 
 			int block_offs = 64 * (fx * mb_h + fy);
 			for (int i = 0; i < 6; i++)
 			{
-				if (!encode_dct_block_slice_v2(out, job->dct_lists[i] + block_offs, qmul_zz))
+				const float *dz = (i < 2) ? dz_c : dz_y;
+				int cut = (i < 2) ? cut_c : cut_y;
+				if (!encode_dct_block_slice_v2(out, job->dct_lists[i] + block_offs, qmul_zz, dz, cut))
 				{
 					out->ok = false;
 					return;
@@ -946,6 +1213,166 @@ static void run_encode_column_slice(const mdec_encode_job_t *job, int fx_start, 
 				return;
 			}
 		}
+	}
+}
+
+static bool try_encode_frame_with_q(
+	settings_t *settings,
+	mdec_thread_pool_t *pool,
+	const mdec_dct_job_t *dct_job,
+	int dct_block_count_x,
+	int dct_block_count_y,
+	int video_codec,
+	uint32_t end_of_block,
+	bool use_parallel_encode,
+	int qscale,
+	bool use_deadzone,
+	int luma_shed_cutoff,
+	int chroma_shed_cutoff
+)
+{
+	float qmul_zz[64] __attribute__((aligned(16)));
+	float scale = 8.0f / (float)qscale;
+	qmul_zz[0] = inv_quant_dec_zz[0];
+	for (int i = 1; i < 64; i++)
+	{
+		qmul_zz[i] = scale * inv_quant_dec_zz[i];
+	}
+
+	fast_bitwriter_t bw;
+	bw.out = settings->state_vid.frame_output;
+	bw.pos = 8;
+	bw.max_bytes = settings->state_vid.frame_max_size;
+	bw.acc = 0;
+	bw.bits_in_acc = 0;
+	bw.uncomp_hwords = 0;
+
+	if (use_parallel_encode)
+	{
+		int total_slices = pool->num_workers + 1;
+
+		pthread_mutex_lock(&pool->mutex);
+		pool->job_type = MDEC_JOB_ENCODE;
+		pool->encode_job.mb_w = dct_block_count_x;
+		pool->encode_job.mb_h = dct_block_count_y;
+		pool->encode_job.dct_lists = dct_job->dct_lists;
+		pool->encode_job.qmul_zz = qmul_zz;
+		pool->encode_job.use_deadzone = use_deadzone;
+		pool->encode_job.luma_shed_cutoff = luma_shed_cutoff;
+		pool->encode_job.chroma_shed_cutoff = chroma_shed_cutoff;
+		pool->encode_job.check_uncomp_limit = (qscale < 63);
+		pool->active_workers = pool->num_workers;
+		pool->generation++;
+		pthread_cond_broadcast(&pool->work_cv);
+		pthread_mutex_unlock(&pool->mutex);
+
+		int fx_end = dct_block_count_x / total_slices;
+		run_encode_column_slice(&pool->encode_job, 0, fx_end, &pool->slices[0]);
+
+		pthread_mutex_lock(&pool->mutex);
+		while (pool->active_workers > 0)
+		{
+			pthread_cond_wait(&pool->done_cv, &pool->mutex);
+		}
+		pthread_mutex_unlock(&pool->mutex);
+
+		int total_uncomp_hwords = 0;
+		for (int s = 0; s < total_slices; s++)
+		{
+			if (!pool->slices[s].ok)
+			{
+				return false;
+			}
+			total_uncomp_hwords += pool->slices[s].uncomp_hwords;
+		}
+
+		int uncomp_hwords = (total_uncomp_hwords + 2 + 0x3F) & ~0x3F;
+		int blocks_used = (uncomp_hwords + 1) >> 1;
+		if (blocks_used > 65535 && qscale < 63)
+		{
+			return false;
+		}
+
+		for (int s = 0; s < total_slices; s++)
+		{
+			if (!bw_append_slice(&bw, &pool->slices[s]))
+			{
+				return false;
+			}
+		}
+		if (!bw_put_bits(&bw, 10, end_of_block)) return false;
+		if (!bw_put_bits(&bw, 2, 0x2u)) return false;
+		if (!bw_flush(&bw)) return false;
+
+		settings->state_vid.quant_scale = qscale;
+		settings->state_vid.bytes_used = bw.pos;
+		settings->state_vid.uncomp_hwords_used = uncomp_hwords;
+		settings->state_vid.blocks_used = blocks_used;
+		return true;
+	}
+	else
+	{
+		const float *dz_c = use_deadzone ? dz_chroma_zz : NULL;
+		const float *dz_y = use_deadzone ? dz_luma_zz : NULL;
+		bool check_limit = (qscale < 63);
+		int last_dc_values[3] = { 0, 0, 0 };
+
+		for (int fx = 0; fx < dct_block_count_x; fx++)
+		{
+			for (int fy = 0; fy < dct_block_count_y; fy++)
+			{
+				int block_offs = 64 * (fx * dct_block_count_y + fy);
+				if (video_codec == BS_CODEC_V2)
+				{
+					for (int i = 0; i < 6; i++)
+					{
+						const float *dz = (i < 2) ? dz_c : dz_y;
+						int cut = (i < 2) ? chroma_shed_cutoff : luma_shed_cutoff;
+						if (!encode_dct_block_fast_v2(&bw, dct_job->dct_lists[i] + block_offs, qmul_zz, dz, cut))
+						{
+							return false;
+						}
+					}
+				}
+				else
+				{
+					for (int i = 0; i < 6; i++)
+					{
+						int index = (i > INDEX_Y) ? INDEX_Y : i;
+						const float *dz = (i < 2) ? dz_c : dz_y;
+						int cut = (i < 2) ? chroma_shed_cutoff : luma_shed_cutoff;
+						if (!encode_dct_block_fast_v3(&bw, dct_job->dct_lists[i] + block_offs, qmul_zz, dz, cut, index, last_dc_values, video_codec))
+						{
+							return false;
+						}
+					}
+				}
+				if (check_limit && bw.uncomp_hwords >= 131007)
+				{
+					return false;
+				}
+			}
+		}
+
+		if (!bw_put_bits(&bw, 10, end_of_block)) return false;
+		if (video_codec == BS_CODEC_V2)
+		{
+			if (!bw_put_bits(&bw, 2, 0x2u)) return false;
+		}
+		if (!bw_flush(&bw)) return false;
+
+		int uncomp_hwords = (bw.uncomp_hwords + 2 + 0x3F) & ~0x3F;
+		int blocks_used = (uncomp_hwords + 1) >> 1;
+		if (blocks_used > 65535 && qscale < 63)
+		{
+			return false;
+		}
+
+		settings->state_vid.quant_scale = qscale;
+		settings->state_vid.bytes_used = bw.pos;
+		settings->state_vid.uncomp_hwords_used = uncomp_hwords;
+		settings->state_vid.blocks_used = blocks_used;
+		return true;
 	}
 }
 
@@ -995,7 +1422,7 @@ bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 		return false;
 	}
 
-	// Parallelize macroblock extraction & fast butterfly 2D-DCT across phone-safe worker pool
+	// Parallelize macroblock extraction & fast NEON butterfly 2D-DCT across phone-safe worker pool
 	mdec_dct_job_t dct_job;
 	dct_job.y_plane = y_plane;
 	dct_job.u_plane = u_plane;
@@ -1045,164 +1472,141 @@ bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 
 	const int video_codec = settings->video_codec;
 	const uint32_t end_of_block = (video_codec == BS_CODEC_V2) ? 0x1FFu : 0x3FFu;
+	const bool fixed_budget = settings->state_vid.fixed_frame_budget;
+	const bool use_deadzone = fixed_budget;
 
 	// BS v2 macroblocks have independent DC values so slice-parallel VLC encoding is safe;
 	// BS v3 / v3dc carry sequential DC prediction across macroblocks and stream via 64-bit fast_bitwriter_t.
 	bool use_parallel_encode = (video_codec == BS_CODEC_V2) && (pool != NULL) &&
 		mdec_ensure_slice_buffers(pool, pool->num_workers + 1, settings->state_vid.frame_max_size);
 
-	for (
-			settings->state_vid.quant_scale = start_q;
-			settings->state_vid.quant_scale < 64;
-			settings->state_vid.quant_scale++)
+	int q_init = settings->state_vid.prev_quant_scale;
+	if (q_init < start_q) q_init = start_q;
+	if (q_init > 63) q_init = 63;
+
+	int best_q = -1;
+	bool last_was_best = false;
+
+	if (try_encode_frame_with_q(
+			settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+			video_codec, end_of_block, use_parallel_encode, q_init, use_deadzone, 64, 64))
 	{
-		if (psxavenc_is_cancelled(settings))
+		best_q = q_init;
+		last_was_best = true;
+
+		if (q_init > start_q)
 		{
-			return false;
-		}
-
-		float qmul_zz[64];
-		float scale = 8.0f / (float)settings->state_vid.quant_scale;
-		qmul_zz[0] = inv_quant_dec[0];
-		for (int i = 1; i < 64; i++)
-		{
-			qmul_zz[i] = scale * inv_quant_dec[dct_zagzig_table[i]];
-		}
-
-		fast_bitwriter_t bw;
-		bw.out = settings->state_vid.frame_output;
-		bw.pos = 8;
-		bw.max_bytes = settings->state_vid.frame_max_size;
-		bw.acc = 0;
-		bw.bits_in_acc = 0;
-		bw.uncomp_hwords = 0;
-
-		if (use_parallel_encode)
-		{
-			int total_slices = pool->num_workers + 1;
-
-			pthread_mutex_lock(&pool->mutex);
-			pool->job_type = MDEC_JOB_ENCODE;
-			pool->encode_job.mb_w = dct_block_count_x;
-			pool->encode_job.mb_h = dct_block_count_y;
-			pool->encode_job.dct_lists = dct_job.dct_lists;
-			pool->encode_job.qmul_zz = qmul_zz;
-			pool->encode_job.check_uncomp_limit = (settings->state_vid.quant_scale < 63);
-			pool->active_workers = pool->num_workers;
-			pool->generation++;
-			pthread_cond_broadcast(&pool->work_cv);
-			pthread_mutex_unlock(&pool->mutex);
-
-			int fx_end = dct_block_count_x / total_slices;
-			run_encode_column_slice(&pool->encode_job, 0, fx_end, &pool->slices[0]);
-
-			pthread_mutex_lock(&pool->mutex);
-			while (pool->active_workers > 0)
+			if (try_encode_frame_with_q(
+					settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+					video_codec, end_of_block, use_parallel_encode, q_init - 1, use_deadzone, 64, 64))
 			{
-				pthread_cond_wait(&pool->done_cv, &pool->mutex);
-			}
-			pthread_mutex_unlock(&pool->mutex);
+				best_q = q_init - 1;
+				last_was_best = true;
 
-			int total_uncomp_hwords = 0;
-			bool ok = true;
-			for (int s = 0; s < total_slices; s++)
-			{
-				if (!pool->slices[s].ok)
+				if (best_q > start_q)
 				{
-					ok = false;
-					break;
-				}
-				total_uncomp_hwords += pool->slices[s].uncomp_hwords;
-			}
-			if (!ok) continue;
-
-			int uncomp_hwords = (total_uncomp_hwords + 2 + 0x3F) & ~0x3F;
-			int blocks_used = (uncomp_hwords + 1) >> 1;
-			if (blocks_used > 65535 && settings->state_vid.quant_scale < 63)
-			{
-				continue;
-			}
-
-			bool stitch_ok = true;
-			for (int s = 0; s < total_slices && stitch_ok; s++)
-			{
-				stitch_ok = bw_append_slice(&bw, &pool->slices[s]);
-			}
-			if (!stitch_ok) continue;
-			if (!bw_put_bits(&bw, 10, end_of_block)) continue;
-			if (!bw_put_bits(&bw, 2, 0x2u)) continue;
-			if (!bw_flush(&bw)) continue;
-
-			settings->state_vid.bytes_used = bw.pos;
-			settings->state_vid.uncomp_hwords_used = uncomp_hwords;
-			settings->state_vid.blocks_used = blocks_used;
-			settings->state_vid.quant_scale_sum += settings->state_vid.quant_scale;
-			break;
-		}
-		else
-		{
-			bool check_limit = (settings->state_vid.quant_scale < 63);
-			bool ok = true;
-			int last_dc_values[3] = { 0, 0, 0 };
-
-			for (int fx = 0; ok && (fx < dct_block_count_x); fx++)
-			{
-				for (int fy = 0; ok && (fy < dct_block_count_y); fy++)
-				{
-					int block_offs = 64 * (fx * dct_block_count_y + fy);
-					if (video_codec == BS_CODEC_V2)
+					int lo = start_q;
+					int hi = best_q - 1;
+					while (lo <= hi)
 					{
-						for (int i = 0; ok && (i < 6); i++)
+						if (psxavenc_is_cancelled(settings)) return false;
+						int mid = lo + ((hi - lo) >> 1);
+						if (try_encode_frame_with_q(
+								settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+								video_codec, end_of_block, use_parallel_encode, mid, use_deadzone, 64, 64))
 						{
-							ok = encode_dct_block_fast_v2(&bw, dct_job.dct_lists[i] + block_offs, qmul_zz);
+							best_q = mid;
+							last_was_best = true;
+							hi = mid - 1;
 						}
-					}
-					else
-					{
-						for (int i = 0; ok && (i < 6); i++)
+						else
 						{
-							int index = (i > INDEX_Y) ? INDEX_Y : i;
-							ok = encode_dct_block_fast_v3(&bw, dct_job.dct_lists[i] + block_offs, qmul_zz, index, last_dc_values, video_codec);
+							last_was_best = false;
+							lo = mid + 1;
 						}
-					}
-					if (check_limit && bw.uncomp_hwords >= 131007)
-					{
-						ok = false;
 					}
 				}
 			}
-
-			if (!ok) continue;
-			if (!bw_put_bits(&bw, 10, end_of_block)) continue;
-			if (video_codec == BS_CODEC_V2)
+			else
 			{
-				if (!bw_put_bits(&bw, 2, 0x2u)) continue;
+				// q_init - 1 failed, overwriting frame_output -> restore q_init if needed
+				last_was_best = false;
 			}
-			if (!bw_flush(&bw)) continue;
-
-			// Ensure MDEC uncompressed words fit within 16-bit hardware limit (<= 65535 words)
-			int uncomp_hwords = (bw.uncomp_hwords + 2 + 0x3F) & ~0x3F;
-			int blocks_used = (uncomp_hwords + 1) >> 1;
-			if (blocks_used > 65535 && settings->state_vid.quant_scale < 63)
+		}
+	}
+	else if (q_init < 63)
+	{
+		int lo = q_init + 1;
+		int hi = 63;
+		while (lo <= hi)
+		{
+			if (psxavenc_is_cancelled(settings)) return false;
+			int mid = lo + ((hi - lo) >> 1);
+			if (try_encode_frame_with_q(
+					settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+					video_codec, end_of_block, use_parallel_encode, mid, use_deadzone, 64, 64))
 			{
-				continue;
+				best_q = mid;
+				last_was_best = true;
+				hi = mid - 1;
 			}
-
-			settings->state_vid.bytes_used = bw.pos;
-			settings->state_vid.uncomp_hwords_used = uncomp_hwords;
-			settings->state_vid.blocks_used = blocks_used;
-			settings->state_vid.quant_scale_sum += settings->state_vid.quant_scale;
-			break;
+			else
+			{
+				last_was_best = false;
+				lo = mid + 1;
+			}
 		}
 	}
 
-	if (settings->state_vid.quant_scale >= 64)
+	if (best_q < 0)
 	{
+		settings->state_vid.quant_scale = 64;
 		psxavenc_set_error(settings, PSXAVENC_ERR_ENCODE,
 			"Frame %d exceeded frame_max_size (%d bytes) even at maximum quantization scale 63",
 			settings->state_vid.frame_index, settings->state_vid.frame_max_size);
 		return false;
 	}
+
+	// RDO AC-shedding pass for CD-budget formats: if best_q > start_q, try fitting at (best_q - 1)
+	// by gently pruning only tiny +/-1 high-frequency AC coefficients so edges and smooth regions
+	// keep lower quantization noise and minimal blockiness.
+	bool rdo_fitted = false;
+	if (fixed_budget && best_q > start_q)
+	{
+		int q_cand = best_q - 1;
+		if (try_encode_frame_with_q(
+				settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+				video_codec, end_of_block, use_parallel_encode, q_cand, true, 42, 24) ||
+			try_encode_frame_with_q(
+				settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+				video_codec, end_of_block, use_parallel_encode, q_cand, true, 28, 16))
+		{
+			best_q = q_cand;
+			last_was_best = true;
+			rdo_fitted = true;
+		}
+		else
+		{
+			last_was_best = false;
+		}
+	}
+
+	if (!last_was_best && !rdo_fitted)
+	{
+		if (!try_encode_frame_with_q(
+				settings, pool, &dct_job, dct_block_count_x, dct_block_count_y,
+				video_codec, end_of_block, use_parallel_encode, best_q, use_deadzone, 64, 64))
+		{
+			psxavenc_set_error(settings, PSXAVENC_ERR_ENCODE,
+				"Failed to re-encode frame %d at quant_scale %d",
+				settings->state_vid.frame_index, best_q);
+			return false;
+		}
+	}
+
+	settings->state_vid.quant_scale = best_q;
+	settings->state_vid.prev_quant_scale = best_q;
+	settings->state_vid.quant_scale_sum += best_q;
 
 	if (settings->state_vid.blocks_used > 65535)
 	{

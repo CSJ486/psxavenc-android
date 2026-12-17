@@ -1,5 +1,5 @@
 /*
-JNI bridge for libpsxavenc.so (psxavenc-hd Android NDK port)
+JNI bridge for libpsxavenc.so (PSXAVEnc Android NDK port)
 Handles thread-safe JavaVM attachment, atomic cancellation, real progress callbacks,
 and local reference cleanup inside encoding loops.
 */
@@ -201,7 +201,7 @@ Java_com_example_nativebridge_PsxAvEncNative_nativeGetLibraryInfo(JNIEnv *env, j
 	snprintf(
 		info,
 		sizeof(info),
-		"psxavenc-hd + WonderfulToolchain/psxavenc | FFmpeg %s (avformat %u.%u.%u, avcodec %u.%u.%u)",
+		"PSXAVEnc + WonderfulToolchain/psxavenc | FFmpeg %s (avformat %u.%u.%u, avcodec %u.%u.%u)",
 		av_version_info(),
 		AV_VERSION_MAJOR(avformat_version()),
 		AV_VERSION_MINOR(avformat_version()),

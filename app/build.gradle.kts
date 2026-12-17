@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.csj486.psxavenc_android.wsvzxu"
+    applicationId = "com.csj486.psxavenc_android"
     val requestedMinSdk = (findProperty("minSdk") as? String)?.toIntOrNull() ?: 23
     val hasLocalFfmpeg = file("src/main/cpp/ffmpeg/arm64-v8a/include/libavcodec/avcodec.h").exists()
     minSdk = if (hasLocalFfmpeg) requestedMinSdk else maxOf(requestedMinSdk, 24)

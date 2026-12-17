@@ -1,4 +1,4 @@
-# PSXAVEnc HD for Android
+# PSXAVEnc for Android
 
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/License-GPL%202.0%2B-blue.svg)](LICENSE)
 
@@ -81,7 +81,7 @@ This repository provides two production CI workflows in `.github/workflows/`:
 - Compiles the native CMake targets (`libpsxavenc.so` linking `libffmpeg.so`).
 - Assembles both `assembleDebug` and `assembleRelease` APKs.
 - Verifies native library packaging for all architectures in the resulting APKs.
-- Automatically publishes a GitHub Release containing both `psxavenc-hd-debug.apk`, `psxavenc-hd-release.apk`, and `SHA256SUMS.txt` on tag pushes, branch pushes, or manual dispatch.
+- Automatically publishes a GitHub Release containing both `psxavenc-debug.apk`, `psxavenc-release.apk`, and `SHA256SUMS.txt` on tag pushes, branch pushes, or manual dispatch.
 - Supports `workflow_dispatch` inputs for `min_sdk` (default: 23), `target_sdk` (default: 28), and optional `release_tag`.
 
 ### 2. `build-ffmpeg.yml` (FFmpeg Cross-Compilation)

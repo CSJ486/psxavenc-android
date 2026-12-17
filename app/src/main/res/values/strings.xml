@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">PSXAVEnc HD</string>
+    <string name="app_name">PSXAVEnc</string>
     <string name="app_subtitle">PS1 MDEC &amp; ADPCM Encoder / Converter</string>
     <string name="tab_configure">Encode</string>
     <string name="tab_converter">Converter</string>
@@ -37,7 +37,7 @@
     <string name="wav_depth_16">16-bit PCM</string>
     <string name="wav_depth_24">24-bit Studio</string>
     <string name="label_xa_auto_stream">Auto-Detect First XA Audio Track</string>
-    <string name="hint_str_to_avi">Native PS1 .STR demuxer decodes both retail CD-ROM and psxavenc-hd 2352B/2336B MDEC streams with Kaiser-sinc resampled XA audio into a standard .AVI container.</string>
+    <string name="hint_str_to_avi">Native PS1 .STR demuxer decodes both retail CD-ROM and PSXAVEnc 2352B/2336B MDEC streams with Kaiser-sinc resampled XA audio into a standard .AVI container.</string>
     <string name="hint_xa_to_wav">Decodes PlayStation CD-XA ADPCM (4-bit/8-bit, 18.9/37.8 kHz, mono/stereo, 2352B/2336B/RIFF-CDXA or .STR audio) with Kaiser-windowed sinc resampling and triangular dithering into crisp PCM .WAV.</string>
     <string name="btn_start_convert_str">Convert .STR to .AVI</string>
     <string name="btn_start_convert_xa">Convert .XA to .WAV</string>
@@ -75,10 +75,19 @@
     <string name="native_missing_body">libpsxavenc.so requires cross-compiled FFmpeg libraries. Run ./scripts/build_ffmpeg_android.sh with Android NDK, then rebuild the APK.</string>
 
     <string name="btn_start_encode">Start Native Encode</string>
+    <string name="btn_start_batch_encode">Start Batch Encode (%d)</string>
     <string name="btn_cancel_encode">Cancel Encode</string>
     <string name="btn_clear_log">Clear</string>
     <string name="btn_copy_cli">Copy</string>
     <string name="btn_share_output">Share Output</string>
+
+    <string name="section_batch_queue">Batch Queue (Sequential)</string>
+    <string name="btn_add_batch_files">Add Files</string>
+    <string name="btn_pick_batch_folder">Output Folder</string>
+    <string name="btn_clear_batch">Clear Queue</string>
+    <string name="placeholder_batch_folder">Pick an output folder for queued encodes</string>
+    <string name="placeholder_batch_empty">Add multiple video or audio files to convert them one by one.</string>
+    <string name="cd_remove_batch_item">Remove item from batch queue</string>
 
     <string name="status_idle">Ready</string>
     <string name="status_staging">Staging SAF input to seekable cache…</string>
@@ -90,21 +99,24 @@
 
     <string name="metric_frames">Frames / Units</string>
     <string name="metric_written">Output Written</string>
-    <string name="metric_speed">Speed</string>
+    <string name="metric_speed">Realtime Rate</string>
+    <string name="metric_fps">Speed (FPS)</string>
     <string name="metric_quant">Avg Q-Scale</string>
     <string name="metric_elapsed">Elapsed</string>
+    <string name="metric_eta">Est. Remaining</string>
+    <string name="metric_calculating">Calculating…</string>
     <string name="metric_progress">Progress</string>
     <string name="metric_indeterminate">Live (unknown duration)</string>
 
-    <string name="empty_log_message">Native diagnostics from psxavenc-hd, CD-XA decoder, and FFmpeg will stream here in real time.</string>
+    <string name="empty_log_message">Native diagnostics from PSXAVEnc, CD-XA decoder, and FFmpeg will stream here in real time.</string>
 
-    <string name="notif_channel_name">PSXAVEnc HD Processing</string>
+    <string name="notif_channel_name">PSXAVEnc Processing</string>
     <string name="notif_channel_desc">Shows live progress while encoding or converting PlayStation 1 media files.</string>
     <string name="notif_title_encoding">Encoding PS1 Media</string>
     <string name="notif_title_converting">Converting PS1 Media</string>
     <string name="notif_action_cancel">Cancel</string>
 
-    <string name="cd_app_icon">PSXAVEnc HD logo</string>
+    <string name="cd_app_icon">PSXAVEnc logo</string>
     <string name="cd_pick_input">Select input media file</string>
     <string name="cd_pick_output">Select output destination file</string>
     <string name="cd_clear_logs">Clear native console logs</string>

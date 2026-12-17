@@ -20,12 +20,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Queue
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
@@ -43,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +64,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.BatchItemStatus
+import com.example.model.BatchOutputFolder
+import com.example.model.BatchQueueItem
 import com.example.model.BsVideoCodec
 import com.example.model.EncoderConfig
 import com.example.model.MediaFileSelection
@@ -159,6 +167,167 @@ fun MediaIoCard(
             testTag = "pick_output_button",
             onClick = onPickOutput,
         )
+    }
+}
+
+@Composable
+fun BatchQueueCard(
+    queue: List<BatchQueueItem>,
+    outputFolder: BatchOutputFolder?,
+    activeIndex: Int,
+    enabled: Boolean,
+    onAddFiles: () -> Unit,
+    onPickFolder: () -> Unit,
+    onRemoveItem: (Long) -> Unit,
+    onClearQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    StudioSectionCard(
+        title = stringResource(R.string.section_batch_queue),
+        icon = Icons.Filled.Queue,
+        modifier = modifier,
+        trailing = {
+            if (queue.isNotEmpty()) {
+                TextButton(
+                    onClick = onClearQueue,
+                    enabled = enabled,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("batch_clear_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.btn_clear_batch),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        },
+    ) {
+        FileRowItem(
+            label = stringResource(R.string.btn_pick_batch_folder),
+            value = outputFolder?.displayName ?: stringResource(R.string.placeholder_batch_folder),
+            hasSelection = outputFolder != null,
+            buttonText = stringResource(R.string.btn_pick_batch_folder),
+            buttonIcon = Icons.Filled.CreateNewFolder,
+            enabled = enabled,
+            testTag = "batch_pick_folder_button",
+            onClick = onPickFolder,
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        OutlinedButton(
+            onClick = onAddFiles,
+            enabled = enabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("batch_add_files_button"),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.PlaylistAdd,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (queue.isEmpty()) {
+                    stringResource(R.string.btn_add_batch_files)
+                } else {
+                    "${stringResource(R.string.btn_add_batch_files)} (${queue.size} queued)"
+                },
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (queue.isEmpty()) {
+            Text(
+                text = stringResource(R.string.placeholder_batch_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                queue.forEachIndexed { index, item ->
+                    val isCurrent = index == activeIndex
+                    val statusBadge = when (item.status) {
+                        BatchItemStatus.PENDING -> "Pending"
+                        BatchItemStatus.PROCESSING -> "Encoding…"
+                        BatchItemStatus.COMPLETED -> item.outputBytes?.let {
+                            "Done • ${MainViewModel.formatBytes(it)}"
+                        } ?: "Done"
+                        BatchItemStatus.FAILED -> item.errorMessage?.let { "Failed: $it" } ?: "Failed"
+                        BatchItemStatus.CANCELLED -> "Cancelled"
+                    }
+                    val badgeColor = when (item.status) {
+                        BatchItemStatus.PROCESSING -> MaterialTheme.colorScheme.primary
+                        BatchItemStatus.COMPLETED -> MaterialTheme.colorScheme.tertiary
+                        BatchItemStatus.FAILED -> MaterialTheme.colorScheme.error
+                        BatchItemStatus.CANCELLED -> MaterialTheme.colorScheme.secondary
+                        BatchItemStatus.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${index + 1}. ${item.input.displayName}",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(statusBadge)
+                                        item.input.sizeBytes?.let {
+                                            append(" • ")
+                                            append(MainViewModel.formatBytes(it))
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemoveItem(item.id) },
+                                enabled = enabled,
+                                modifier = Modifier.testTag("remove_batch_item_${item.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.cd_remove_batch_item),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -407,7 +576,13 @@ fun VideoOptionsCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // MDEC 65,535-word HD advisory
+        // MDEC 65,535-word HD advisory & CD bitrate budget guidance
+        val resolutionHint = if (!config.format.isHdWholeFrame && config.videoWidth > 512) {
+            "Standard ${config.format.label} enforces a strict CD-ROM bitrate budget (~150–300 KB/s). " +
+                "Use 320×240 or 320×176 for crisp block-free PS1 playback."
+        } else {
+            stringResource(R.string.hint_hd_mdec_limit)
+        }
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
@@ -425,7 +600,7 @@ fun VideoOptionsCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = stringResource(R.string.hint_hd_mdec_limit),
+                    text = resolutionHint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
@@ -532,7 +707,7 @@ fun VideoOptionsCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Video STR Quality (High / Medium only)
+            // Video STR Quality (High q1 / Medium q4 / Low q8)
             Text(
                 text = stringResource(R.string.label_str_video_quality),
                 style = MaterialTheme.typography.labelMedium,
@@ -556,24 +731,28 @@ fun VideoOptionsCard(
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = quality.subtitle,
                                     style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("str_video_quality_${quality.name.lowercase()}"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                )
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("str_video_quality_${quality.name.lowercase()}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    )
+                }
             }
-        }
 
             Spacer(modifier = Modifier.height(12.dp))
 

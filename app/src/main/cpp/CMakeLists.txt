@@ -72,6 +72,8 @@ target_compile_definitions(psxav PRIVATE
 
 target_compile_options(psxav PRIVATE
     -O3
+    -ffp-contract=fast
+    -funroll-loops
     -fno-math-errno
     -fno-trapping-math
     -fomit-frame-pointer
@@ -79,7 +81,13 @@ target_compile_options(psxav PRIVATE
     -Wall
 )
 
-# Shared JNI library: libpsxavenc.so (all psxavenc-hd sources + JNI wrapper)
+if(ANDROID_ABI STREQUAL "armeabi-v7a")
+    target_compile_options(psxav PRIVATE -mfpu=neon -mfloat-abi=softfp)
+elseif(ANDROID_ABI STREQUAL "arm64-v8a")
+    target_compile_options(psxav PRIVATE -march=armv8-a+simd)
+endif()
+
+# Shared JNI library: libpsxavenc.so (psxavenc sources + converter + JNI wrapper)
 add_library(psxavenc SHARED
     psxavenc/cdrom.c
     psxavenc/decoding.c
@@ -106,6 +114,9 @@ target_compile_definitions(psxavenc PRIVATE
 
 target_compile_options(psxavenc PRIVATE
     -O3
+    -ffp-contract=fast
+    -funroll-loops
+    -fvectorize
     -fno-math-errno
     -fno-trapping-math
     -fomit-frame-pointer
@@ -113,6 +124,12 @@ target_compile_options(psxavenc PRIVATE
     -Wall
     -Wno-unused-function
 )
+
+if(ANDROID_ABI STREQUAL "armeabi-v7a")
+    target_compile_options(psxavenc PRIVATE -mfpu=neon -mfloat-abi=softfp)
+elseif(ANDROID_ABI STREQUAL "arm64-v8a")
+    target_compile_options(psxavenc PRIVATE -march=armv8-a+simd)
+endif()
 
 # Android 15+ 16KB page-size alignment for native shared libraries
 target_link_options(psxavenc PRIVATE

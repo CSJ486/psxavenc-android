@@ -1,4 +1,4 @@
-name: Build PSXAVEnc HD Android App
+name: Build PSXAVEnc Android App
 
 on:
   push:
@@ -219,9 +219,9 @@ jobs:
           unzip -l "$RELEASE_APK" | grep -E "libpsxavenc\.so|libffmpeg\.so|libavcodec\.so"
           unzip -l "$RELEASE_APK" | grep -q "libpsxavenc\.so"
 
-          cp "$DEBUG_APK" release-assets/psxavenc-hd-debug.apk
-          cp "$RELEASE_APK" release-assets/psxavenc-hd-release.apk
-          (cd release-assets && sha256sum psxavenc-hd-debug.apk psxavenc-hd-release.apk > SHA256SUMS.txt)
+          cp "$DEBUG_APK" release-assets/psxavenc-debug.apk
+          cp "$RELEASE_APK" release-assets/psxavenc-release.apk
+          (cd release-assets && sha256sum psxavenc-debug.apk psxavenc-release.apk > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
@@ -236,15 +236,15 @@ jobs:
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: psxavenc-hd-debug-apk
-          path: release-assets/psxavenc-hd-debug.apk
+          name: psxavenc-debug-apk
+          path: release-assets/psxavenc-debug.apk
           retention-days: 14
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: psxavenc-hd-release-apk
-          path: release-assets/psxavenc-hd-release.apk
+          name: psxavenc-release-apk
+          path: release-assets/psxavenc-release.apk
           retention-days: 14
 
       - name: Upload Test Results
@@ -262,18 +262,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
-          name: PSXAVEnc HD ${{ steps.release_meta.outputs.tag }}
+          name: PSXAVEnc ${{ steps.release_meta.outputs.tag }}
           generate_release_notes: true
           make_latest: true
           fail_on_unmatched_files: true
           body: |
-            Automated build of **PSXAVEnc HD for Android** (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
+            Automated build of **PSXAVEnc for Android** (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
 
             ### Attached Builds
-            - **Debug APK (`psxavenc-hd-debug.apk`)**: Signed with debug key, includes verbose diagnostics.
-            - **Release APK (`psxavenc-hd-release.apk`)**: Signed release build ready for installation.
+            - **Debug APK (`psxavenc-debug.apk`)**: Signed with debug key, includes verbose diagnostics.
+            - **Release APK (`psxavenc-release.apk`)**: Signed release build ready for installation.
             - **Checksums (`SHA256SUMS.txt`)**: SHA-256 verification hashes for both APKs.
           files: |
-            release-assets/psxavenc-hd-debug.apk
-            release-assets/psxavenc-hd-release.apk
+            release-assets/psxavenc-debug.apk
+            release-assets/psxavenc-release.apk
             release-assets/SHA256SUMS.txt

@@ -592,13 +592,19 @@ bool encode_file_str(settings_t *settings, FILE *output)
 	video_buf[headerOffset + 0x1A] = (settings->video_codec == BS_CODEC_V2) ? 0x02 : 0x03;
 	video_buf[headerOffset + 0x1B] = 0x00;
 
-	const bool is_medium_quality = (settings->video_quality == PSX_VIDEO_QUALITY_MEDIUM);
+	int min_q = 1;
+	if (settings->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
+		min_q = 4;
+	else if (settings->video_quality == PSX_VIDEO_QUALITY_LOW)
+		min_q = 8;
+
 	settings->state_vid.fixed_frame_budget = fixed_budget;
 	settings->state_vid.frame_index = 0;
 	settings->state_vid.frame_data_offset = 0;
 	settings->state_vid.bytes_used = 0;
 	settings->state_vid.quant_scale_sum = 0;
-	settings->state_vid.min_quant_scale = is_medium_quality ? 4 : 1;
+	settings->state_vid.min_quant_scale = min_q;
+	settings->state_vid.prev_quant_scale = min_q;
 
 	size_t frame_buf_size;
 	if (fixed_budget)
@@ -904,7 +910,14 @@ bool encode_file_sbs(settings_t *settings, FILE *output)
 	settings->state_vid.frame_data_offset = 0;
 	settings->state_vid.frame_max_size = settings->alignment;
 	settings->state_vid.quant_scale_sum = 0;
-	settings->state_vid.min_quant_scale = (settings->video_quality == PSX_VIDEO_QUALITY_MEDIUM) ? 4 : 1;
+	int min_q = 1;
+	if (settings->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
+		min_q = 4;
+	else if (settings->video_quality == PSX_VIDEO_QUALITY_LOW)
+		min_q = 8;
+
+	settings->state_vid.min_quant_scale = min_q;
+	settings->state_vid.prev_quant_scale = min_q;
 
 	bool ok = true;
 	int j = 0;

@@ -48,6 +48,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.BatchItemStatus
+import com.example.model.BatchQueueItem
 import com.example.model.EncodeStatus
 import com.example.model.EncodingProgress
 import com.example.model.LogEntry
@@ -141,6 +143,8 @@ fun TelemetryDashboardCard(
     status: EncodeStatus,
     progress: EncodingProgress,
     activeJobLabel: String = "Encode",
+    batchQueue: List<BatchQueueItem> = emptyList(),
+    batchActiveIndex: Int = -1,
     onShareOutput: ((EncodeStatus.Completed) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -258,6 +262,31 @@ fun TelemetryDashboardCard(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        if (batchQueue.isNotEmpty() && (batchActiveIndex in batchQueue.indices || activeJobLabel.startsWith("Batch"))) {
+            val doneCount = batchQueue.count { it.status == BatchItemStatus.COMPLETED }
+            val currentName = batchQueue.getOrNull(batchActiveIndex)?.input?.displayName
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+            ) {
+                Text(
+                    text = if (currentName != null) {
+                        "Queue: ${batchActiveIndex + 1}/${batchQueue.size} • $currentName ($doneCount done)"
+                    } else {
+                        "Batch Summary: $doneCount / ${batchQueue.size} completed"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                )
+            }
+        }
+
         val pctDisplay = when {
             status is EncodeStatus.Completed -> "100.0%"
             progress.percentage >= 0f -> String.format(Locale.US, "%.1f%%", progress.percentage)
@@ -269,6 +298,12 @@ fun TelemetryDashboardCard(
             "${progress.currentFrame} / ${progress.totalFrames}"
         } else {
             progress.currentFrame.toString()
+        }
+
+        val fpsDisplay = if (progress.encodingFps > 0.0) {
+            String.format(Locale.US, "%.1f fps", progress.encodingFps)
+        } else {
+            "—"
         }
 
         val speedDisplay = if (progress.encodingSpeed > 0.0) {
@@ -283,7 +318,15 @@ fun TelemetryDashboardCard(
             "—"
         }
 
-        // 2 rows x 3 telemetry readouts
+        val etaDisplay = when {
+            status is EncodeStatus.Completed -> "00:00"
+            progress.estimatedRemainingMs >= 0L -> MainViewModel.formatDuration(progress.estimatedRemainingMs)
+            status == EncodeStatus.Encoding || status == EncodeStatus.StagingInput ->
+                stringResource(R.string.metric_calculating)
+            else -> "—"
+        }
+
+        // 4 rows x 2 spacious telemetry tiles: Progress, Frames, Speed (FPS), Realtime Rate, Elapsed, ETA, Output Written, Avg Q-Scale
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -300,9 +343,23 @@ fun TelemetryDashboardCard(
                 highlight = false,
                 modifier = Modifier.weight(1f),
             )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             TelemetryMetricTile(
-                label = stringResource(R.string.metric_written),
-                value = MainViewModel.formatBytes(progress.bytesWritten),
+                label = stringResource(R.string.metric_fps),
+                value = fpsDisplay,
+                highlight = status.isActive && progress.encodingFps > 0.0,
+                modifier = Modifier.weight(1f),
+            )
+            TelemetryMetricTile(
+                label = stringResource(R.string.metric_speed),
+                value = speedDisplay,
                 highlight = false,
                 modifier = Modifier.weight(1f),
             )
@@ -315,20 +372,34 @@ fun TelemetryDashboardCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             TelemetryMetricTile(
-                label = stringResource(R.string.metric_speed),
-                value = speedDisplay,
+                label = stringResource(R.string.metric_elapsed),
+                value = MainViewModel.formatDuration(progress.elapsedMs),
+                highlight = status.isActive,
+                modifier = Modifier.weight(1f),
+            )
+            TelemetryMetricTile(
+                label = stringResource(R.string.metric_eta),
+                value = etaDisplay,
+                highlight = status.isActive && progress.estimatedRemainingMs >= 0L,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TelemetryMetricTile(
+                label = stringResource(R.string.metric_written),
+                value = MainViewModel.formatBytes(progress.bytesWritten),
                 highlight = false,
                 modifier = Modifier.weight(1f),
             )
             TelemetryMetricTile(
                 label = stringResource(R.string.metric_quant),
                 value = quantDisplay,
-                highlight = false,
-                modifier = Modifier.weight(1f),
-            )
-            TelemetryMetricTile(
-                label = stringResource(R.string.metric_elapsed),
-                value = MainViewModel.formatDuration(progress.elapsedMs),
                 highlight = false,
                 modifier = Modifier.weight(1f),
             )

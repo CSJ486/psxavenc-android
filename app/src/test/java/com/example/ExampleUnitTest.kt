@@ -9,6 +9,7 @@ import com.example.model.PsxFormat
 import com.example.model.SpuLoopMode
 import com.example.model.StrVideoQuality
 import com.example.nativebridge.PsxAvEncNative
+import com.example.viewmodel.MainViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -33,13 +34,14 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun strVideoQuality_onlyHasHighAndMedium() {
+    fun strVideoQuality_includesHighMediumAndLowQ8() {
         val values = StrVideoQuality.entries
-        assertEquals(2, values.size)
-        assertEquals(listOf(StrVideoQuality.HIGH, StrVideoQuality.MEDIUM), values)
+        assertEquals(3, values.size)
+        assertEquals(listOf(StrVideoQuality.HIGH, StrVideoQuality.MEDIUM, StrVideoQuality.LOW), values)
         assertEquals(PsxAvEncNative.VIDEO_QUALITY_HIGH, StrVideoQuality.HIGH.nativeMode)
         assertEquals(PsxAvEncNative.VIDEO_QUALITY_MEDIUM, StrVideoQuality.MEDIUM.nativeMode)
-        assertTrue(values.none { it.name.equals("LOW", ignoreCase = true) })
+        assertEquals(PsxAvEncNative.VIDEO_QUALITY_LOW, StrVideoQuality.LOW.nativeMode)
+        assertTrue(StrVideoQuality.LOW.subtitle.contains("q8"))
     }
 
     @Test
@@ -110,5 +112,60 @@ class ExampleUnitTest {
             wavBitDepth = 24,
         )
         assertNull(wavCfg.validate())
+    }
+
+    @Test
+    fun mainViewModel_computesFpsAndEstimatedRemainingTime() {
+        assertEquals(0.0, MainViewModel.computeEncodingFps(currentFrame = 0L, encodingElapsedMs = 1000L), 0.001)
+        assertEquals(30.0, MainViewModel.computeEncodingFps(currentFrame = 150L, encodingElapsedMs = 5000L), 0.001)
+
+        // Frame-based ETA: 100 done of 400 in 4000ms -> 300 remaining = 12000ms
+        assertEquals(
+            12000L,
+            MainViewModel.computeEstimatedRemainingMs(
+                percentage = 25f,
+                currentFrame = 100L,
+                totalFrames = 400L,
+                encodingElapsedMs = 4000L,
+            ),
+        )
+        // Percentage fallback when totalFrames unknown: 20% in 2000ms -> 8000ms remaining
+        assertEquals(
+            8000L,
+            MainViewModel.computeEstimatedRemainingMs(
+                percentage = 20f,
+                currentFrame = 50L,
+                totalFrames = 0L,
+                encodingElapsedMs = 2000L,
+            ),
+        )
+        // Completed -> 0ms
+        assertEquals(
+            0L,
+            MainViewModel.computeEstimatedRemainingMs(
+                percentage = 100f,
+                currentFrame = 400L,
+                totalFrames = 400L,
+                encodingElapsedMs = 10000L,
+            ),
+        )
+    }
+
+    @Test
+    fun mainViewModel_adjustsResolutionBetweenHdAndStandardFormats() {
+        val hdCfg = EncoderConfig(format = PsxFormat.STR2CD, videoWidth = 720, videoHeight = 416)
+        assertEquals(320 to 240, MainViewModel.adjustResolutionForFormat(hdCfg, PsxFormat.STRCD))
+        assertEquals(320 to 240, MainViewModel.adjustResolutionForFormat(hdCfg, PsxFormat.STRV))
+
+        val sdCfg = hdCfg.copy(format = PsxFormat.STRCD, videoWidth = 320, videoHeight = 240)
+        assertEquals(720 to 416, MainViewModel.adjustResolutionForFormat(sdCfg, PsxFormat.STR2))
+    }
+
+    @Test
+    fun mainViewModel_deduplicatesBatchOutputFileNames() {
+        val used = mutableSetOf<String>()
+        assertEquals("intro.str", MainViewModel.buildBatchOutputFileName("intro.mp4", PsxFormat.STRCD, used))
+        assertEquals("intro_(2).str", MainViewModel.buildBatchOutputFileName("intro.mkv", PsxFormat.STRCD, used))
+        assertEquals("outro.str", MainViewModel.buildBatchOutputFileName("outro.avi", PsxFormat.STRV, used))
     }
 }

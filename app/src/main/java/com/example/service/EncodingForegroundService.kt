@@ -105,7 +105,7 @@ class EncodingForegroundService : Service() {
         val pm = getSystemService(PowerManager::class.java) ?: return
         wakeLock = pm.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
-            "PSXAVEncHD::NativeEncodeWakeLock",
+            "PSXAVEnc::NativeEncodeWakeLock",
         ).apply {
             setReferenceCounted(false)
             // Safety cap of 4 hours so wake lock can never leak indefinitely
@@ -160,7 +160,7 @@ class EncodingForegroundService : Service() {
         private var isServiceRunning: Boolean = false
 
         @Volatile
-        private var activeTitle: String = "PSXAVEnc HD"
+        private var activeTitle: String = "PSXAVEnc"
 
         private fun createNotification(
             context: Context,

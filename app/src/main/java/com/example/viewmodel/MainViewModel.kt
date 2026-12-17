@@ -8,6 +8,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.io.SafFileBridge
+import com.example.model.BatchItemStatus
+import com.example.model.BatchOutputFolder
+import com.example.model.BatchQueueItem
 import com.example.model.ConverterConfig
 import com.example.model.ConverterMode
 import com.example.model.EncodeStatus
@@ -43,11 +46,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private val logIdCounter = AtomicLong(0L)
+    private val batchItemIdCounter = AtomicLong(0L)
     private val pendingLogsLock = Any()
     private val pendingLogs = ArrayDeque<LogEntry>()
     private val localCancelFlag = AtomicBoolean(false)
     private var activeJob: Job? = null
     private var elapsedTimerJob: Job? = null
+    private var encodingPhaseStartMs = 0L
     private var lastUiProgressUpdateMs = 0L
     private var lastNotificationUpdateMs = 0L
     private var lastLogFlushMs = 0L
@@ -99,6 +104,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val prev = state.config
             val extChanged = prev.format.defaultExtension != format.defaultExtension
+            val (targetWidth, targetHeight) = adjustResolutionForFormat(prev, format)
             val adjusted = when {
                 format.isXaAudio -> prev.copy(
                     format = format,
@@ -127,11 +133,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 format.isSbsVideo -> prev.copy(
                     format = format,
+                    videoWidth = targetWidth,
+                    videoHeight = targetHeight,
                     alignment = if (!prev.format.isSbsVideo) 8192 else prev.alignment,
                 )
 
                 else -> prev.copy(
                     format = format,
+                    videoWidth = targetWidth,
+                    videoHeight = targetHeight,
                     alignment = 2048,
                 )
             }
@@ -140,6 +150,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 outputFile = if (extChanged) null else state.outputFile,
             )
         }
+    }
+
+    // =========================================================================
+    // Batch Queue Management (Encode Tab)
+    // =========================================================================
+
+    fun onBatchInputsAdded(uris: List<Uri>) {
+        if (_uiState.value.status.isActive || uris.isEmpty()) return
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            val selections = withContext(Dispatchers.IO) {
+                uris.map { uri -> SafFileBridge.querySelection(resolver, uri) }
+            }
+            var addedCount = 0
+            _uiState.update { state ->
+                val existingUris = state.batchQueue.map { it.input.uri }.toHashSet()
+                val newItems = selections
+                    .filter { existingUris.add(it.uri) }
+                    .map { selection ->
+                        addedCount++
+                        BatchQueueItem(
+                            id = batchItemIdCounter.incrementAndGet(),
+                            input = selection,
+                        )
+                    }
+                if (newItems.isEmpty()) state else state.copy(batchQueue = state.batchQueue + newItems)
+            }
+            if (addedCount > 0) {
+                appendLog(PsxAvEncNative.LOG_INFO, "Added $addedCount file(s) to sequential batch queue.")
+            }
+        }
+    }
+
+    fun onBatchOutputFolderSelected(uri: Uri) {
+        if (_uiState.value.status.isActive) return
+        viewModelScope.launch {
+            val appContext = getApplication<Application>().applicationContext
+            val displayName = withContext(Dispatchers.IO) {
+                SafFileBridge.takePersistableTreePermission(appContext, uri)
+                SafFileBridge.queryTreeDisplayName(appContext.contentResolver, uri)
+            }
+            _uiState.update {
+                it.copy(batchOutputFolder = BatchOutputFolder(treeUri = uri, displayName = displayName))
+            }
+            appendLog(PsxAvEncNative.LOG_INFO, "Selected batch output folder: $displayName")
+        }
+    }
+
+    fun removeBatchItem(id: Long) {
+        if (_uiState.value.status.isActive) return
+        _uiState.update { state ->
+            state.copy(
+                batchQueue = state.batchQueue.filterNot { it.id == id },
+                batchActiveIndex = -1,
+            )
+        }
+    }
+
+    fun clearBatchQueue() {
+        if (_uiState.value.status.isActive) return
+        _uiState.update { state ->
+            state.copy(batchQueue = emptyList(), batchActiveIndex = -1)
+        }
+        appendLog(PsxAvEncNative.LOG_INFO, "Cleared batch queue.")
     }
 
     fun updateConfig(transform: (EncoderConfig) -> EncoderConfig) {
@@ -354,6 +428,319 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startBatchEncoding() {
+        val state = _uiState.value
+        if (state.status.isActive) return
+
+        if (!PsxAvEncNative.isLoaded) {
+            val err = "Cannot encode batch: libpsxavenc.so is not packaged in this APK."
+            appendLog(PsxAvEncNative.LOG_ERROR, err)
+            _uiState.update { it.copy(status = EncodeStatus.Error(err)) }
+            return
+        }
+
+        val folder = state.batchOutputFolder
+        if (folder == null) {
+            val err = "Select a batch output folder before starting the queue."
+            appendLog(PsxAvEncNative.LOG_ERROR, err)
+            _uiState.update { it.copy(status = EncodeStatus.Error(err, PsxAvEncNative.STATUS_ERR_ARGS)) }
+            return
+        }
+
+        val pendingCount = state.batchQueue.count { it.status == BatchItemStatus.PENDING }
+        if (pendingCount == 0) {
+            val err = "No pending files in batch queue. Add files to begin."
+            appendLog(PsxAvEncNative.LOG_ERROR, err)
+            _uiState.update { it.copy(status = EncodeStatus.Error(err, PsxAvEncNative.STATUS_ERR_ARGS)) }
+            return
+        }
+
+        val config = state.config
+        val validationError = config.validate()
+        if (validationError != null) {
+            appendLog(PsxAvEncNative.LOG_ERROR, "Invalid parameters: $validationError")
+            _uiState.update { it.copy(status = EncodeStatus.Error(validationError, PsxAvEncNative.STATUS_ERR_ARGS)) }
+            return
+        }
+
+        val nativeLoop = config.format.isSpuAudio &&
+            (config.spuLoopMode == SpuLoopMode.MANUAL || config.spuLoopMode == SpuLoopMode.END_ONLY)
+        val nativeLoopPointMs = if (config.format.isSpuAudio && config.spuLoopMode == SpuLoopMode.MANUAL) {
+            config.loopPointMs.coerceAtLeast(0)
+        } else {
+            -1
+        }
+        val nativeDisableLoop = config.format.isSpuAudio &&
+            (config.spuLoopMode == SpuLoopMode.END_ONLY || config.spuLoopMode == SpuLoopMode.DISABLED)
+
+        localCancelFlag.set(false)
+        PsxAvEncNative.nativeResetCancel()
+
+        val appContext = getApplication<Application>().applicationContext
+        val batchStartMs = SystemClock.elapsedRealtime()
+        val notifTitle = getApplication<Application>().getString(R.string.notif_title_encoding)
+
+        appendLog(
+            PsxAvEncNative.LOG_INFO,
+            "Starting sequential batch encode ($pendingCount file(s)) -> ${folder.displayName} [${config.format.label}]",
+        )
+
+        activeJob = viewModelScope.launch(Dispatchers.IO) {
+            val usedOutputNames = state.batchQueue
+                .mapNotNull { it.outputName }
+                .toMutableSet()
+            var completedCount = 0
+            var failedCount = 0
+            var totalBytesWritten = 0L
+            var lastCompletedUri: Uri? = null
+            var lastCompletedName: String? = null
+            var processedSoFar = 0
+
+            try {
+                EncodingForegroundService.start(
+                    context = appContext,
+                    summary = "Batch 1/$pendingCount (${config.format.label})…",
+                    title = notifTitle,
+                )
+
+                val queueSnapshot = _uiState.value.batchQueue
+                for ((index, item) in queueSnapshot.withIndex()) {
+                    if (item.status != BatchItemStatus.PENDING) continue
+                    if (localCancelFlag.get()) {
+                        updateBatchItemStatus(item.id, BatchItemStatus.CANCELLED)
+                        continue
+                    }
+
+                    processedSoFar++
+                    val itemLabel = "Batch $processedSoFar/$pendingCount (${config.format.label})"
+                    val itemStartMs = SystemClock.elapsedRealtime()
+                    encodingPhaseStartMs = 0L
+                    lastUiProgressUpdateMs = 0L
+                    lastNotificationUpdateMs = 0L
+
+                    _uiState.update { cur ->
+                        cur.copy(
+                            activeJobLabel = itemLabel,
+                            batchActiveIndex = index,
+                            status = EncodeStatus.StagingInput,
+                            progress = EncodingProgress(percentage = -1f, elapsedMs = 0L),
+                            batchQueue = cur.batchQueue.map {
+                                if (it.id == item.id) it.copy(status = BatchItemStatus.PROCESSING, errorMessage = null) else it
+                            },
+                        )
+                    }
+                    startElapsedTicker(itemStartMs)
+                    EncodingForegroundService.updateProgress(
+                        appContext,
+                        "$processedSoFar/$pendingCount • Staging ${item.input.displayName}…",
+                        -1f,
+                    )
+
+                    var stagedInputFile: File? = null
+                    var stagedOutputFile: File? = null
+                    try {
+                        stagedInputFile = SafFileBridge.stageInputUriToCache(
+                            context = appContext,
+                            inputUri = item.input.uri,
+                            displayName = item.input.displayName,
+                            cancelFlag = localCancelFlag,
+                            onBytesCopied = { /* staged input copy */ },
+                        )
+
+                        if (localCancelFlag.get()) {
+                            throw SafFileBridge.InterruptedIOException("Batch cancelled before encoding ${item.input.displayName}")
+                        }
+
+                        val plannedName = buildBatchOutputFileName(
+                            inputDisplayName = item.input.displayName,
+                            format = config.format,
+                            existingNames = usedOutputNames,
+                        )
+                        val (destUri, actualName) = SafFileBridge.createOutputFileInTree(
+                            context = appContext,
+                            treeUri = folder.treeUri,
+                            mimeType = config.format.mimeType,
+                            fileName = plannedName,
+                        )
+
+                        stagedOutputFile = SafFileBridge.createStagedOutputFile(
+                            context = appContext,
+                            extension = config.format.defaultExtension,
+                        )
+
+                        encodingPhaseStartMs = SystemClock.elapsedRealtime()
+                        _uiState.update { it.copy(status = EncodeStatus.Encoding) }
+                        EncodingForegroundService.updateProgress(
+                            appContext,
+                            "$processedSoFar/$pendingCount • Encoding ${item.input.displayName}…",
+                            -1f,
+                        )
+
+                        val nativeCallback = buildNativeCallback(
+                            appContext = appContext,
+                            jobStartTimeMs = itemStartMs,
+                            notificationPrefix = "$processedSoFar/$pendingCount • ",
+                        )
+
+                        val prevPriority = lowerThreadPrioritySafe()
+                        val nativeResult = try {
+                            PsxAvEncNative.nativeEncode(
+                                inputPath = stagedInputFile.absolutePath,
+                                outputPath = stagedOutputFile.absolutePath,
+                                formatName = config.format.cliName,
+                                quiet = config.quiet,
+                                fileNumber = config.fileNumber,
+                                channelNumber = config.channelNumber,
+                                cdSpeed = config.cdSpeed,
+                                channels = config.channels,
+                                frequency = config.frequency,
+                                bitsPerSample = config.bitsPerSample,
+                                interleave = if (config.format.isInterleavedSpu) config.interleave else 0,
+                                alignment = config.alignment,
+                                loop = nativeLoop,
+                                videoWidth = config.videoWidth,
+                                videoHeight = config.videoHeight,
+                                videoFpsNum = config.videoFpsNum,
+                                videoFpsDen = config.videoFpsDen,
+                                ignoreAspectRatio = config.ignoreAspectRatio,
+                                videoQuality = config.videoQuality.nativeMode,
+                                videoCodec = config.videoCodec.nativeMode,
+                                strVideoId = config.strVideoId,
+                                trailingAudio = config.trailingAudio && config.format.hasAudio,
+                                loopPointMs = nativeLoopPointMs,
+                                disableLoop = nativeDisableLoop,
+                                noLeadingDummy = config.noLeadingDummy && config.format.isSpuAudio,
+                                swresampleOptions = config.swresampleOptions.trim().ifEmpty { null },
+                                swscaleOptions = config.swscaleOptions.trim().ifEmpty { null },
+                                callback = nativeCallback,
+                            )
+                        } finally {
+                            restoreThreadPrioritySafe(prevPriority)
+                            flushPendingLogs()
+                        }
+
+                        when (nativeResult) {
+                            PsxAvEncNative.STATUS_OK -> {
+                                _uiState.update { it.copy(status = EncodeStatus.WritingOutput) }
+                                val writtenBytes = SafFileBridge.copyOutputToSafUri(
+                                    context = appContext,
+                                    sourceFile = stagedOutputFile,
+                                    outputUri = destUri,
+                                    cancelFlag = localCancelFlag,
+                                )
+                                completedCount++
+                                totalBytesWritten += writtenBytes
+                                lastCompletedUri = destUri
+                                lastCompletedName = actualName
+                                updateBatchItemStatus(
+                                    id = item.id,
+                                    status = BatchItemStatus.COMPLETED,
+                                    outputName = actualName,
+                                    outputBytes = writtenBytes,
+                                )
+                                appendLog(
+                                    PsxAvEncNative.LOG_INFO,
+                                    "[$processedSoFar/$pendingCount] Saved ${formatBytes(writtenBytes)} -> $actualName",
+                                )
+                            }
+
+                            PsxAvEncNative.STATUS_ERR_CANCELLED -> {
+                                updateBatchItemStatus(item.id, BatchItemStatus.CANCELLED)
+                                localCancelFlag.set(true)
+                                appendLog(PsxAvEncNative.LOG_WARN, "Batch cancelled during ${item.input.displayName}.")
+                                break
+                            }
+
+                            else -> {
+                                failedCount++
+                                val err = "Engine error $nativeResult"
+                                updateBatchItemStatus(item.id, BatchItemStatus.FAILED, errorMessage = err)
+                                appendLog(PsxAvEncNative.LOG_ERROR, "[$processedSoFar/$pendingCount] Failed ${item.input.displayName}: $err")
+                            }
+                        }
+                    } catch (e: SafFileBridge.InterruptedIOException) {
+                        updateBatchItemStatus(item.id, BatchItemStatus.CANCELLED)
+                        localCancelFlag.set(true)
+                        appendLog(PsxAvEncNative.LOG_WARN, e.message ?: "Batch cancelled.")
+                        break
+                    } catch (e: Exception) {
+                        failedCount++
+                        val err = e.message ?: "Unexpected batch error"
+                        updateBatchItemStatus(item.id, BatchItemStatus.FAILED, errorMessage = err)
+                        appendLog(PsxAvEncNative.LOG_ERROR, "[$processedSoFar/$pendingCount] Error on ${item.input.displayName}: $err")
+                    } finally {
+                        stopElapsedTicker()
+                        SafFileBridge.cleanupStagedFiles(stagedInputFile, stagedOutputFile)
+                    }
+                }
+
+                val totalBatchElapsed = SystemClock.elapsedRealtime() - batchStartMs
+                if (localCancelFlag.get()) {
+                    _uiState.update { it.copy(status = EncodeStatus.Cancelled, batchActiveIndex = -1) }
+                } else if (completedCount > 0) {
+                    val summaryLabel = if (failedCount == 0) {
+                        "$completedCount file(s) in ${folder.displayName}"
+                    } else {
+                        "$completedCount OK, $failedCount failed"
+                    }
+                    _uiState.update { cur ->
+                        cur.copy(
+                            batchActiveIndex = -1,
+                            status = EncodeStatus.Completed(
+                                totalBytes = totalBytesWritten,
+                                elapsedMs = totalBatchElapsed,
+                                outputUri = if (completedCount == 1) lastCompletedUri else null,
+                                outputMimeType = config.format.mimeType,
+                                outputName = lastCompletedName ?: summaryLabel,
+                            ),
+                            progress = cur.progress.copy(
+                                bytesWritten = totalBytesWritten,
+                                percentage = 100f,
+                                elapsedMs = totalBatchElapsed,
+                                estimatedRemainingMs = 0L,
+                            ),
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            batchActiveIndex = -1,
+                            status = EncodeStatus.Error("All $failedCount queued file(s) failed to encode."),
+                        )
+                    }
+                }
+            } finally {
+                stopElapsedTicker()
+                EncodingForegroundService.stop(appContext)
+            }
+        }
+    }
+
+    private fun updateBatchItemStatus(
+        id: Long,
+        status: BatchItemStatus,
+        outputName: String? = null,
+        outputBytes: Long? = null,
+        errorMessage: String? = null,
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                batchQueue = state.batchQueue.map { item ->
+                    if (item.id == id) {
+                        item.copy(
+                            status = status,
+                            outputName = outputName ?: item.outputName,
+                            outputBytes = outputBytes ?: item.outputBytes,
+                            errorMessage = errorMessage,
+                        )
+                    } else {
+                        item
+                    }
+                },
+            )
+        }
+    }
+
     // =========================================================================
     // Native Converter Pipeline (.STR -> .AVI / .XA -> .WAV)
     // =========================================================================
@@ -448,12 +835,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val appContext = getApplication<Application>().applicationContext
         val startTimeMs = SystemClock.elapsedRealtime()
+        encodingPhaseStartMs = 0L
         lastUiProgressUpdateMs = 0L
         lastNotificationUpdateMs = 0L
 
         _uiState.update {
             it.copy(
                 activeJobLabel = jobLabel,
+                batchActiveIndex = -1,
                 status = EncodeStatus.StagingInput,
                 progress = EncodingProgress(percentage = -1f, elapsedMs = 0L),
             )
@@ -489,81 +878,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     extension = outputExtension,
                 )
 
+                encodingPhaseStartMs = SystemClock.elapsedRealtime()
                 _uiState.update { it.copy(status = EncodeStatus.Encoding) }
                 EncodingForegroundService.updateProgress(appContext, runningSummary, -1f)
 
-                val nativeCallback = object : PsxAvEncCallback {
-                    override fun onProgress(
-                        currentFrame: Long,
-                        totalFrames: Long,
-                        currentPtsUs: Long,
-                        totalDurationUs: Long,
-                        bytesWritten: Long,
-                        percentage: Float,
-                        avgQuantScale: Double,
-                        encodingSpeed: Double,
-                    ) {
-                        val now = SystemClock.elapsedRealtime()
-                        val elapsed = now - startTimeMs
+                val nativeCallback = buildNativeCallback(
+                    appContext = appContext,
+                    jobStartTimeMs = startTimeMs,
+                )
 
-                        // Throttle Compose UI updates to ~15 fps max to eliminate UI lag during fast native loops
-                        if (now - lastUiProgressUpdateMs >= 66L || percentage >= 100f || currentFrame <= 1L) {
-                            lastUiProgressUpdateMs = now
-                            _uiState.update { current ->
-                                current.copy(
-                                    progress = EncodingProgress(
-                                        currentFrame = currentFrame,
-                                        totalFrames = totalFrames,
-                                        currentPtsUs = currentPtsUs,
-                                        totalDurationUs = totalDurationUs,
-                                        bytesWritten = bytesWritten,
-                                        percentage = percentage,
-                                        avgQuantScale = avgQuantScale,
-                                        encodingSpeed = encodingSpeed,
-                                        elapsedMs = elapsed,
-                                    ),
-                                )
-                            }
-                        }
-
-                        if (now - lastNotificationUpdateMs >= 450L || percentage >= 100f) {
-                            lastNotificationUpdateMs = now
-                            val pctText = if (percentage >= 0f) {
-                                String.format(Locale.US, "%.1f%%", percentage)
-                            } else {
-                                "Unit $currentFrame"
-                            }
-                            EncodingForegroundService.updateProgress(
-                                appContext,
-                                "$pctText • ${formatBytes(bytesWritten)}",
-                                percentage,
-                            )
-                        }
-                    }
-
-                    override fun onLog(level: Int, message: String) {
-                        appendLog(level, message)
-                    }
-                }
-
-                // Slightly lower worker priority so Compose UI & RenderThread stay freeze-free during heavy encode
-                val prevPriority = try {
-                    val current = Process.getThreadPriority(Process.myTid())
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 6)
-                    current
-                } catch (_: Throwable) {
-                    null
-                }
+                val prevPriority = lowerThreadPrioritySafe()
                 val nativeResult = try {
                     nativeBlock(stagedInputFile, stagedOutputFile, nativeCallback)
                 } finally {
-                    if (prevPriority != null) {
-                        try {
-                            Process.setThreadPriority(prevPriority)
-                        } catch (_: Throwable) {
-                            // Ignore priority restore failure on non-Android JVM unit tests
-                        }
-                    }
+                    restoreThreadPrioritySafe(prevPriority)
                     flushPendingLogs()
                 }
 
@@ -600,6 +928,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     bytesWritten = finalBytes,
                                     percentage = 100f,
                                     elapsedMs = totalElapsed,
+                                    estimatedRemainingMs = 0L,
                                 ),
                             )
                         }
@@ -627,6 +956,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 stopElapsedTicker()
                 SafFileBridge.cleanupStagedFiles(stagedInputFile, stagedOutputFile)
                 EncodingForegroundService.stop(appContext)
+            }
+        }
+    }
+
+    private fun buildNativeCallback(
+        appContext: android.content.Context,
+        jobStartTimeMs: Long,
+        notificationPrefix: String = "",
+    ): PsxAvEncCallback = object : PsxAvEncCallback {
+        override fun onProgress(
+            currentFrame: Long,
+            totalFrames: Long,
+            currentPtsUs: Long,
+            totalDurationUs: Long,
+            bytesWritten: Long,
+            percentage: Float,
+            avgQuantScale: Double,
+            encodingSpeed: Double,
+        ) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = now - jobStartTimeMs
+            val encodeElapsed = if (encodingPhaseStartMs > 0L) {
+                (now - encodingPhaseStartMs).coerceAtLeast(1L)
+            } else {
+                elapsed.coerceAtLeast(1L)
+            }
+            val fps = computeEncodingFps(
+                currentFrame = currentFrame,
+                encodingElapsedMs = encodeElapsed,
+            )
+            val etaMs = computeEstimatedRemainingMs(
+                percentage = percentage,
+                currentFrame = currentFrame,
+                totalFrames = totalFrames,
+                encodingElapsedMs = encodeElapsed,
+            )
+
+            // Throttle Compose UI updates to ~15 fps max to eliminate UI lag during fast native loops
+            if (now - lastUiProgressUpdateMs >= 66L || percentage >= 100f || currentFrame <= 1L) {
+                lastUiProgressUpdateMs = now
+                _uiState.update { current ->
+                    current.copy(
+                        progress = EncodingProgress(
+                            currentFrame = currentFrame,
+                            totalFrames = totalFrames,
+                            currentPtsUs = currentPtsUs,
+                            totalDurationUs = totalDurationUs,
+                            bytesWritten = bytesWritten,
+                            percentage = percentage,
+                            avgQuantScale = avgQuantScale,
+                            encodingSpeed = encodingSpeed,
+                            encodingFps = fps,
+                            elapsedMs = elapsed,
+                            estimatedRemainingMs = etaMs,
+                        ),
+                    )
+                }
+            }
+
+            if (now - lastNotificationUpdateMs >= 450L || percentage >= 100f) {
+                lastNotificationUpdateMs = now
+                val pctText = if (percentage >= 0f) {
+                    String.format(Locale.US, "%.1f%%", percentage)
+                } else {
+                    "Unit $currentFrame"
+                }
+                val fpsPart = if (fps > 0.0) String.format(Locale.US, " • %.1f fps", fps) else ""
+                val etaPart = if (etaMs > 0L) " • ETA ${formatDuration(etaMs)}" else ""
+                EncodingForegroundService.updateProgress(
+                    appContext,
+                    "$notificationPrefix$pctText$fpsPart$etaPart • ${formatBytes(bytesWritten)}",
+                    percentage,
+                )
+            }
+        }
+
+        override fun onLog(level: Int, message: String) {
+            appendLog(level, message)
+        }
+    }
+
+    private fun lowerThreadPrioritySafe(): Int? = try {
+        val current = Process.getThreadPriority(Process.myTid())
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 6)
+        current
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun restoreThreadPrioritySafe(prevPriority: Int?) {
+        if (prevPriority != null) {
+            try {
+                Process.setThreadPriority(prevPriority)
+            } catch (_: Throwable) {
+                // Ignore priority restore failure on non-Android JVM unit tests
             }
         }
     }
@@ -712,6 +1136,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val MAX_LOG_LINES = 500
+
+        fun adjustResolutionForFormat(prev: EncoderConfig, newFormat: PsxFormat): Pair<Int, Int> {
+            if (!newFormat.hasVideo) return prev.videoWidth to prev.videoHeight
+            return when {
+                prev.format.isHdWholeFrame && !newFormat.isHdWholeFrame && prev.videoWidth > 512 ->
+                    320 to 240
+                !prev.format.isHdWholeFrame && newFormat.isHdWholeFrame &&
+                    prev.videoWidth == 320 && prev.videoHeight == 240 ->
+                    720 to 416
+                else -> prev.videoWidth to prev.videoHeight
+            }
+        }
+
+        fun computeEncodingFps(
+            currentFrame: Long,
+            encodingElapsedMs: Long,
+        ): Double {
+            if (currentFrame <= 0L || encodingElapsedMs <= 0L) return 0.0
+            return (currentFrame.toDouble() * 1000.0) / encodingElapsedMs.toDouble()
+        }
+
+        fun computeEstimatedRemainingMs(
+            percentage: Float,
+            currentFrame: Long,
+            totalFrames: Long,
+            encodingElapsedMs: Long,
+        ): Long {
+            if (encodingElapsedMs <= 0L) return -1L
+            if (percentage >= 100f) return 0L
+            if (totalFrames > 0L && currentFrame > 0L) {
+                if (currentFrame >= totalFrames) return 0L
+                val minProgress = (currentFrame.toDouble() / totalFrames.toDouble())
+                if (minProgress >= 0.005 || currentFrame >= 3L) {
+                    val remainingFrames = (totalFrames - currentFrame).toDouble()
+                    return ((remainingFrames * encodingElapsedMs.toDouble()) / currentFrame.toDouble())
+                        .toLong()
+                        .coerceAtLeast(0L)
+                }
+            }
+            if (percentage >= 1.0f && percentage < 100f) {
+                return ((encodingElapsedMs.toDouble() * (100.0 - percentage)) / percentage.toDouble())
+                    .toLong()
+                    .coerceAtLeast(0L)
+            }
+            return -1L
+        }
+
+        fun buildBatchOutputFileName(
+            inputDisplayName: String,
+            format: PsxFormat,
+            existingNames: MutableSet<String>,
+        ): String {
+            val rawBase = inputDisplayName.substringBeforeLast('.').ifBlank { "output" }
+            val ext = format.defaultExtension
+            var candidate = "$rawBase.$ext"
+            var suffix = 2
+            while (!existingNames.add(candidate.lowercase(Locale.US))) {
+                candidate = "${rawBase}_($suffix).$ext"
+                suffix++
+            }
+            return candidate
+        }
 
         fun formatBytes(bytes: Long): String {
             if (bytes < 1024L) return "$bytes B"

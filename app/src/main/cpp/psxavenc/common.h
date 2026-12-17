@@ -68,9 +68,10 @@ freely, subject to the following restrictions:
 #define BS_CODEC_V3   1
 #define BS_CODEC_V3DC 2
 
-// Video STR quality presets (High and Medium only)
+// Video STR quality presets (High q1, Medium q4, Low q8)
 #define PSX_VIDEO_QUALITY_HIGH   0
 #define PSX_VIDEO_QUALITY_MEDIUM 1
+#define PSX_VIDEO_QUALITY_LOW    2
 
 // Android library return codes (replaces process-killing exit() calls)
 #define PSXAVENC_OK            0
@@ -154,6 +155,7 @@ typedef struct {
 	int quant_scale;
 	int quant_scale_sum;
 	int min_quant_scale;
+	int prev_quant_scale;
 	int block_type;
 	int last_dc_values[3];
 	float *dct_block_lists[6];
@@ -225,7 +227,7 @@ typedef struct {
 	int video_fps_num; // FPS numerator
 	int video_fps_den; // FPS denominator
 	bool ignore_aspect_ratio;
-	int video_quality; // PSX_VIDEO_QUALITY_HIGH (0) or PSX_VIDEO_QUALITY_MEDIUM (1)
+	int video_quality; // PSX_VIDEO_QUALITY_HIGH (0), MEDIUM (1), or LOW (2)
 
 	int video_codec;      // BS_CODEC_*
 	int str_video_id;     // 0x0000 - 0xFFFF

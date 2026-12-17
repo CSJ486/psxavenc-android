@@ -27,7 +27,7 @@ freely, subject to the following restrictions:
 
 #ifdef __ANDROID__
 #include <android/log.h>
-#define PSXAVENC_LOG_TAG "psxavenc-hd"
+#define PSXAVENC_LOG_TAG "psxavenc"
 #endif
 
 static const char *format_names[NUM_FORMATS] = {
@@ -346,9 +346,12 @@ static bool apply_and_validate_config(settings_t *settings, const psxavenc_andro
 	}
 
 	settings->ignore_aspect_ratio = config->ignore_aspect_ratio;
-	settings->video_quality = (config->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
-		? PSX_VIDEO_QUALITY_MEDIUM
-		: PSX_VIDEO_QUALITY_HIGH;
+	if (config->video_quality == PSX_VIDEO_QUALITY_LOW)
+		settings->video_quality = PSX_VIDEO_QUALITY_LOW;
+	else if (config->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
+		settings->video_quality = PSX_VIDEO_QUALITY_MEDIUM;
+	else
+		settings->video_quality = PSX_VIDEO_QUALITY_HIGH;
 
 	settings->video_codec = config->video_codec;
 	if (settings->video_codec < 0 || settings->video_codec >= NUM_BS_CODECS)
@@ -614,13 +617,19 @@ int psxavenc_android_run(
 			const char *mode_desc = (settings.format == FORMAT_STR2 || settings.format == FORMAT_STR2CD)
 				? "HD whole-frame"
 				: ((settings.format == FORMAT_STRV) ? "2048B video-only" : "CD bitrate budget");
+			const char *quality_label = "High (q1)";
+			if (settings.video_quality == PSX_VIDEO_QUALITY_MEDIUM)
+				quality_label = "Medium (q4)";
+			else if (settings.video_quality == PSX_VIDEO_QUALITY_LOW)
+				quality_label = "Low (q8)";
+
 			psxavenc_log(&settings, PSXAVENC_LOG_INFO,
 				"Video format: %s (%s), %dx%d, %.2f fps | Quality: %s | ID=0x%04X",
 				bs_codec_labels[settings.video_codec],
 				mode_desc,
 				settings.video_width, settings.video_height,
 				(double)settings.video_fps_num / (double)settings.video_fps_den,
-				(settings.video_quality == PSX_VIDEO_QUALITY_MEDIUM) ? "Medium" : "High",
+				quality_label,
 				settings.str_video_id);
 		}
 		encode_ok = encode_file_str(&settings, output);
