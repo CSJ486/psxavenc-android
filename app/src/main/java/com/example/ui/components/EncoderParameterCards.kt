@@ -75,6 +75,7 @@ import com.example.model.PSX_RESOLUTION_PRESETS
 import com.example.model.PsxFormat
 import com.example.model.SpuLoopMode
 import com.example.model.StrVideoQuality
+import com.example.model.VideoTune
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.MainViewModel
 
@@ -596,34 +597,57 @@ fun VideoOptionsCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // MDEC 65,535-word HD advisory & CD VBR buffered bitrate guidance
-        val resolutionHint = if (!config.format.isHdWholeFrame && config.videoWidth > 512) {
-            "Standard ${config.format.label} uses a CD-ROM VBR sector buffer (~150–300 KB/s). " +
-                "Use 320×240 or 320×176 with Auto or High for crisp block-free PS1 playback."
+        // MDEC 65,535-word HD advisory & Live Bitrate / MB-per-minute Budget Advisor
+        val budgetEstimate = remember(config) { MainViewModel.estimateStreamBudgetSummary(config) }
+        val resolutionHint = if (budgetEstimate.isHighPressureForCd) {
+            "Standard ${config.format.label} uses a CD-ROM VBR sector buffer (${budgetEstimate.summaryLine}). " +
+                "Tap Fit 320×240 for crisp, block-free PS1 playback."
         } else {
-            stringResource(R.string.hint_hd_mdec_limit)
+            "${budgetEstimate.summaryLine} • ${stringResource(R.string.hint_hd_mdec_limit)}"
         }
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier.padding(10.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = resolutionHint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = resolutionHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                if (budgetEstimate.isHighPressureForCd) {
+                    FilterChip(
+                        selected = false,
+                        enabled = enabled,
+                        onClick = {
+                            onUpdateConfig { it.copy(videoWidth = 320, videoHeight = 240) }
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.btn_fit_320x240),
+                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("advisor_fit_320x240_button"),
+                    )
+                }
             }
         }
 
@@ -814,6 +838,65 @@ fun VideoOptionsCard(
                 onValueChange = { a -> onUpdateConfig { it.copy(alignment = a) } },
             )
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Video Tune (Balanced / Crisp / Compact noise & MB optimizer)
+        Text(
+            text = stringResource(R.string.label_video_tune),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            VideoTune.entries.forEach { tune ->
+                FilterChip(
+                    selected = config.videoTune == tune,
+                    enabled = enabled,
+                    onClick = { onUpdateConfig { it.copy(videoTune = tune) } },
+                    label = {
+                        Column {
+                            Text(
+                                text = tune.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = tune.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("video_tune_${tune.name.lowercase()}"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        SwitchRowItem(
+            label = stringResource(R.string.label_turbo_multicore),
+            checked = config.turboMultiCore,
+            enabled = enabled,
+            testTag = "turbo_multicore_switch",
+            onCheckedChange = { checked -> onUpdateConfig { it.copy(turboMultiCore = checked) } },
+        )
     }
 }
 

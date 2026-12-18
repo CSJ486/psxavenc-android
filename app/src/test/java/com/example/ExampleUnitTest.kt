@@ -8,6 +8,7 @@ import com.example.model.EncoderConfig
 import com.example.model.PsxFormat
 import com.example.model.SpuLoopMode
 import com.example.model.StrVideoQuality
+import com.example.model.VideoTune
 import com.example.jpsxdec.JpsxdecAdpcmEncoder
 import com.example.jpsxdec.JpsxdecCdSectorBuilder
 import com.example.jpsxdec.JpsxdecEngineRunner
@@ -45,7 +46,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun strVideoQuality_includesAutoHighMediumAndLowQ8() {
+    fun strVideoQuality_includesCrispAutoHighMediumAndCompactPresets() {
         val values = StrVideoQuality.entries
         assertEquals(4, values.size)
         assertEquals(
@@ -56,8 +57,16 @@ class ExampleUnitTest {
         assertEquals(PsxAvEncNative.VIDEO_QUALITY_HIGH, StrVideoQuality.HIGH.nativeMode)
         assertEquals(PsxAvEncNative.VIDEO_QUALITY_MEDIUM, StrVideoQuality.MEDIUM.nativeMode)
         assertEquals(PsxAvEncNative.VIDEO_QUALITY_LOW, StrVideoQuality.LOW.nativeMode)
-        assertTrue(StrVideoQuality.AUTO.subtitle.contains("q1–q8"))
-        assertTrue(StrVideoQuality.LOW.subtitle.contains("q8"))
+        assertTrue(StrVideoQuality.AUTO.subtitle.contains("q1–q4"))
+        assertTrue(StrVideoQuality.LOW.subtitle.contains("q3"))
+    }
+
+    @Test
+    fun videoTune_matchesNativeConstants() {
+        assertEquals(listOf(VideoTune.BALANCED, VideoTune.CRISP, VideoTune.COMPACT), VideoTune.entries)
+        assertEquals(PsxAvEncNative.VIDEO_TUNE_BALANCED, VideoTune.BALANCED.nativeMode)
+        assertEquals(PsxAvEncNative.VIDEO_TUNE_CRISP, VideoTune.CRISP.nativeMode)
+        assertEquals(PsxAvEncNative.VIDEO_TUNE_COMPACT, VideoTune.COMPACT.nativeMode)
     }
 
     @Test
@@ -74,6 +83,8 @@ class ExampleUnitTest {
         assertEquals(PsxFormat.STR2CD, defaultCfg.format)
         assertEquals(StrVideoQuality.HIGH, defaultCfg.videoQuality)
         assertEquals(BsVideoCodec.V2, defaultCfg.videoCodec)
+        assertEquals(VideoTune.BALANCED, defaultCfg.videoTune)
+        assertTrue(defaultCfg.turboMultiCore)
         assertEquals(0x8001, defaultCfg.strVideoId)
         assertNull(defaultCfg.validate())
 
@@ -183,6 +194,31 @@ class ExampleUnitTest {
         assertEquals("intro.str", MainViewModel.buildBatchOutputFileName("intro.mp4", PsxFormat.STRCD, used))
         assertEquals("intro_(2).str", MainViewModel.buildBatchOutputFileName("intro.mkv", PsxFormat.STRCD, used))
         assertEquals("outro.str", MainViewModel.buildBatchOutputFileName("outro.avi", PsxFormat.STRV, used))
+    }
+
+    @Test
+    fun mainViewModel_computesBitrateAndStreamBudgetAdvisor() {
+        assertEquals(0.0, MainViewModel.computeOutputBitrateKbps(0L, 1000L), 0.001)
+        assertEquals(2000.0, MainViewModel.computeOutputBitrateKbps(250_000L, 1000L), 0.001)
+
+        val stdCdHighRes = EncoderConfig(format = PsxFormat.STRCD, videoWidth = 720, videoHeight = 416)
+        val highPressure = MainViewModel.estimateStreamBudgetSummary(stdCdHighRes)
+        assertTrue(highPressure.isHighPressureForCd)
+        assertTrue(highPressure.approxKbps > 2000.0)
+        assertTrue(highPressure.summaryLine.contains("MB/min"))
+
+        val hdCompact = EncoderConfig(
+            format = PsxFormat.STR2CD,
+            videoWidth = 320,
+            videoHeight = 240,
+            videoQuality = StrVideoQuality.LOW,
+            videoTune = VideoTune.COMPACT,
+        )
+        val hdBalanced = hdCompact.copy(videoQuality = StrVideoQuality.HIGH, videoTune = VideoTune.CRISP)
+        val compactEst = MainViewModel.estimateStreamBudgetSummary(hdCompact)
+        val crispEst = MainViewModel.estimateStreamBudgetSummary(hdBalanced)
+        assertFalse(compactEst.isHighPressureForCd)
+        assertTrue(compactEst.approxMbPerMinute < crispEst.approxMbPerMinute)
     }
 
     @Test

@@ -40,7 +40,8 @@ enum {
 	FLAG_SPU_ENABLE_LOOP      = 1 << 6,
 	FLAG_SPU_NO_LEADING_DUMMY = 1 << 7,
 	FLAG_BS_IGNORE_ASPECT     = 1 << 8,
-	FLAG_STR_TRAILING_AUDIO   = 1 << 9
+	FLAG_STR_TRAILING_AUDIO   = 1 << 9,
+	FLAG_STR_WHOLE_FRAME      = 1 << 10
 };
 
 typedef enum {
@@ -86,6 +87,8 @@ typedef struct {
 	int video_width;
 	int video_height;
 	int video_quality;
+	int video_tune;
+	int max_threads;
 
 	int str_fps_num;
 	int str_fps_den;

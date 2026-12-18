@@ -1,62 +1,84 @@
 # PSXAVEnc for Android
 
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/License-GPL%202.0%2B-blue.svg)](LICENSE)
+[![Android Min SDK](https://img.shields.io/badge/Min%20SDK-23-brightgreen.svg)]()
+[![Android Target SDK](https://img.shields.io/badge/Target%20SDK-28-orange.svg)]()
+[![Android Compile SDK](https://img.shields.io/badge/Compile%20SDK-36-blue.svg)]()
 
-An open-source Android port and modern Jetpack Compose application for **psxavenc-hd** (enhanced fork of `psxavenc-0.2.1` by [ggieggie](https://github.com/ggieggie/psxavenc-hd)). This app packages the complete native C encoding engine into `libpsxavenc.so` paired with FFmpeg libraries (`libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libswscale`) across `arm64-v8a`, `armeabi-v7a`, and `x86_64` architectures.
-
-## Build use
-
-This app was building using **Gemini 4 Hydrogen** from Google AI Studio.
-
----
-
-## About psxavenc-hd
-
-`psxavenc` is a specialized encoder for audio and video formats used on the original Sony PlayStation (PS1 / PSX) and arcade boards (such as Konami System 573). 
-
-`psxavenc-hd` enhances standard PSX video encoding by removing the traditional per-CD-sector encoding bottleneck and encoding entire video frames at once. While the original PS1 hardware MDEC (Motion Decoder) enforces a strict quantization limit of **65,535 16-bit words per frame** (capping usable resolution to approximately 720×416 SD or ~300,000 pixels), `psxavenc-hd` maximizes visual quality within these architectural bounds.
+An open-source Android port and modern Jetpack Compose application integrating three PlayStation 1 encoding engines:
+1. **psxavenc** (standard native engine): Forked from [WonderfulToolchain/psxavenc](https://github.com/WonderfulToolchain/psxavenc). Packages `libpsxavenc.so` with multi-threaded decoding, NEON DCT acceleration, crisp quantization (q1–q4), and compact file size optimizations.
+2. **psxavenc-hd** (high-definition native engine): Forked from [ggieggie/psxavenc-hd](https://github.com/ggieggie/psxavenc-hd). Packages `libpsxavenc_hd.so` for whole-frame MDEC encoding (`str2`, `str2cd`, `sbs2`) with parallel DCT worker pools delivering 5×+ encoding speeds up to 1280×768 resolution.
+3. **jPSXdec** (pure-Java engine): Ported from [m35/jpsxdec](https://github.com/m35/jpsxdec). 100% pure Java implementation with zero JNI dependencies, supporting all 13 PS1 formats, parallel macroblock FDCT, and CD-ROM Mode 2 ECC/EDC recalculation.
 
 ---
 
-## Features
+## Supported Engines
 
-### 🎬 Video Encoding
-- **Whole-Frame MDEC Compression**: Custom DCT, zigzag ordering, quantization (scale 1–63, default 16), and Huffman bitstream generation (BS v2).
-- **Resolution Control**: Customizable output width and height with aspect ratio preservation (standard 320×240, 640×480, up to 720×416 / 1280×768 maximum dimensions).
-- **Frame Rate Control**: Native 15 fps, 24 fps, or 30 fps playback synchronization.
-- **CD-ROM Speed Matching**: Automatic bit budget calculations for 1× (75 sectors/sec) or 2× (150 sectors/sec) CD-ROM playback speeds.
+The app includes an **Engine Chooser** on the Encode tab allowing instantaneous switching between:
+
+| Engine | Binary | Source / Lineage | Description |
+| :--- | :--- | :--- | :--- |
+| **psxavenc** | `libpsxavenc.so` | [WonderfulToolchain/psxavenc](https://github.com/WonderfulToolchain/psxavenc) | Standard upstream C engine. Optimized for genuine CD-ROM bitrate budgets, high-detail q1–q4 quantization, perceptual noise tuning, and multi-core decoding. |
+| **psxavenc-hd** | `libpsxavenc_hd.so` | [ggieggie/psxavenc-hd](https://github.com/ggieggie/psxavenc-hd) | High-definition whole-frame C engine. Eliminates per-sector bottlenecks to encode complete MDEC frames at once. Uses parallel NEON DCT worker pools for 5×+ faster conversion. |
+| **jPSXdec** | Pure Java | [m35/jpsxdec](https://github.com/m35/jpsxdec) | 100% pure Java port of jPSXdec. Zero native JNI requirements. Implements MDEC BS v2/v3/v3dc, XA/SPU ADPCM, interleaved VAGi, and Mode 2 Form 1/2 ECC/EDC generation. |
+
+---
+
+## Supported Output Formats
+
+All 13 PS1 video and audio output formats from upstream `psxavenc` are supported:
+
+| Format | Output Type | Video Codec | Audio Codec | Sector Size | Typical Use Case |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `str2cd` | HD STR Video | MDEC BS v2/v3/v3dc | XA-ADPCM | 2352 bytes | HD Full-Motion Video (Raw CD disc images) |
+| `str2` | HD STR Video | MDEC BS v2/v3/v3dc | XA-ADPCM | 2336 bytes | HD Full-Motion Video (Form 2 filesystem ISOs) |
+| `strcd` | Standard STR Video | MDEC BS v2/v3/v3dc | XA-ADPCM | 2352 bytes | Standard CD-ROM FMV (Raw CD sectors) |
+| `str` | Standard STR Video | MDEC BS v2/v3/v3dc | XA-ADPCM | 2336 bytes | Standard CD-ROM FMV (Form 2 sectors) |
+| `strv` | Video Only | MDEC BS v2/v3/v3dc | None | 2048 bytes | CD-ROM Mode 1 video stream (no audio) |
+| `sbs2` | HD BS Stream | MDEC BS v2/v3/v3dc | None | Aligned / Variable | Concatenated HD BS video frames |
+| `sbs` | Standard BS Stream | MDEC BS v2/v3/v3dc | None | Aligned frames | Konami System 573 arcade FMV stream |
+| `xa` | CD-XA Audio | None | XA-ADPCM (1–2 ch) | 2336 bytes | PS1 Form 2 background audio on ISO |
+| `xacd` | CD-XA Audio | None | XA-ADPCM (1–2 ch) | 2352 bytes | PS1 Raw CD background audio tracks |
+| `spu` | Raw SPU Audio | None | SPU-ADPCM (1 ch) | 16 bytes/block | Headerless Sound RAM (SPU) sound FX |
+| `vag` | Standard VAG | None | SPU-ADPCM (1 ch) | 48-byte header | PS1 game dialogue and sound effects |
+| `spui` | Interleaved SPU | None | SPU-ADPCM (1–24 ch) | Interleaved | Multi-channel sound bank streams |
+| `vagi` | Interleaved VAG | None | SPU-ADPCM (1–24 ch) | Padded header | Multi-track stereo/surround game music |
+
+---
+
+## Core Features & Enhancements
+
+### 🎬 Video Encoding & Quality Optimization
+- **No Blocky Compression**: Low-quality `q=8` presets have been replaced with crisp quantization (`q1` Ultra Crisp, `q2` Balanced, `q3` Compact, `q1–q4` Smart VBR) to ensure video output stays sharp and block-free.
+- **Perceptual Video Tune**:
+  - `Balanced`: Smart noise trim reducing file sizes while maintaining pristine edges.
+  - `Crisp`: Full high-frequency retention for maximum sharpness and texture fidelity.
+  - `Compact`: Perceptual high-frequency pruning for smallest file sizes.
+- **Bitrate & MB/min Budget Advisor**: Real-time bitrate calculation indicating estimated MB/minute and kbps before encoding. Includes a one-tap **"Fit 320×240"** chip when standard CD-ROM formats exceed safe sector budgets.
+- **Turbo Multi-Core**: Toggles NEON SIMD and parallel DCT worker pools (up to 4 CPU threads) for zero-lag encoding.
+- **MDEC Bitstream Codecs**: Support for standard BS v2, space-saving BS v3, and maximum-ratio BS v3dc.
+- **Resolution & Aspect Control**: Presets for 320×240, 320×176, 512×288, 640×368, 720×416 (MDEC safe limit), and up to 1280×768 (HD whole-frame). Option to preserve or stretch aspect ratio (`-I`).
+- **CD Speed & Interleave**: 1× (75 sectors/sec) and 2× (150 sectors/sec) CD-ROM playback speed synchronization with configurable trailing audio (`-X`).
 
 ### 🎵 Audio Encoding
-- **PlayStation Audio Formats**: Real hardware SPU-ADPCM and CD-XA ADPCM encoders.
-- **Flexible Sampling**: 18,900 Hz, 37,800 Hz, 22,050 Hz, 44,100 Hz, and custom frequencies.
-- **Bit Depths**: 4-bit (standard PS1 CD-XA) and 8-bit high-fidelity ADPCM.
-- **Multi-channel & Interleaving**: Mono, stereo, and multi-channel interleaved chunking with configurable block alignment.
-- **Looping Support**: Loop flag injection for seamless audio loops in `.VAG` sound samples.
-
-### 📦 Supported PlayStation Formats
-
-| Format | Output Description | Video | Audio | Sector Size | Typical Use Case |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `str2cd` | PlayStation STR Video (Raw CD Sectors) | BS v2 | None or XA-ADPCM | 2352 bytes | Disc images, full-motion video (FMV) |
-| `str2` | PlayStation STR Video (Form 2 Sectors) | BS v2 | None or XA-ADPCM | 2336 bytes | Filesystem FMVs on standard ISOs |
-| `sbs2` | Raw BS v2 Frame Stream | BS v2 | None | Variable | Konami System 573 arcade FMVs |
-| `xa` | CD-XA Audio (Form 2 Sectors) | None | XA-ADPCM | 2336 bytes | Background music on ISO discs |
-| `xacd` | CD-XA Audio (Raw CD Sectors) | None | XA-ADPCM | 2352 bytes | Raw disc audio tracks |
-| `spu` | Raw SPU ADPCM | None | SPU-ADPCM (1 ch) | N/A | PS1 Sound RAM (SPU) sound effects |
-| `spui` | Interleaved SPU ADPCM | None | SPU-ADPCM (multi-ch) | Custom | Multi-track sound banks |
-| `vag` | Standard PS1 VAG Sound Sample | None | SPU-ADPCM (1 ch) | 48-byte header | Game dialogue, sound FX |
-| `vagi` | Interleaved VAG Multi-channel Audio | None | SPU-ADPCM (multi-ch) | Padded header | Stereo/surround music tracks |
+- **PlayStation Audio Engines**: Real hardware SPU-ADPCM and CD-XA ADPCM encoders with high-precision filter prediction.
+- **Sample Rate Flexibility**: 18,900 Hz, 37,800 Hz, 22,050 Hz, 44,100 Hz, or custom frequencies.
+- **Bit Depths**: Standard 4-bit and high-fidelity 8-bit ADPCM.
+- **Loop Points**: Manual loop offset (`-l ms`), full loop flag (`-L`), no loop (`-n`), and optional leading silent block removal (`-D`).
 
 ### 🔄 Native Converter (`.STR → .AVI` & `.XA → .WAV`)
-- **`.STR → .AVI` Video Converter**: Natively decodes PlayStation MDEC `.STR` videos (both 2352-byte raw CD sectors and 2336-byte Form 2 sectors via a zero-copy streaming sector wrapper) along with synchronized XA-ADPCM audio into standard `.AVI` files (MJPEG, MPEG-4, or lossless FFV1 video + 16-bit PCM audio).
-- **`.XA → .WAV` Audio Converter**: Dedicated native PlayStation CD-XA ADPCM decoder supporting 2352B, 2336B, RIFF-CDXA containers, and `.STR` audio tracks (4-bit/8-bit, 18.9/37.8 kHz, mono/stereo, auto-detect or manual XA File/Channel selection) outputting lossless 16-bit PCM `.WAV`.
+- **`.STR → .AVI` Video Converter**: Natively demuxes PlayStation MDEC `.STR` video streams (2352-byte raw CD sectors or 2336-byte Form 2 sectors) with synchronized Kaiser-sinc resampled XA audio into standard `.AVI` containers (MJPEG, MPEG-4, or lossless FFV1).
+- **`.XA → .WAV` Audio Converter**: Dedicated PlayStation CD-XA ADPCM decoder supporting 2352B, 2336B, RIFF-CDXA containers, and `.STR` audio tracks (4-bit/8-bit, 18.9/37.8 kHz, mono/stereo) outputting 16-bit or 24-bit PCM `.WAV`.
 
-### 📱 Android Application Capabilities
-- **Direct JNI Integration**: True re-entrant C encoding & conversion loops reporting genuine sector, frame, byte, and speed progress via JNI callbacks with clean cancellation.
-- **Storage Access Framework (SAF)**: Full read/write support across internal storage, SD cards, and USB OTG drives without broad storage permissions.
-- **Foreground Processing Service**: Background processing with live notification progress so encodes and conversions complete even if the screen turns off.
-- **Interactive Telemetry Console**: Real-time logcat and native diagnostic streaming directly inside the Material 3 UI with one-tap log copy.
-- **Adaptive Layout**: Mobile-first design supporting Android phones, foldables, and tablets.
+### ⚡ Batch Processing Queue
+- Queue multiple video or audio files sequentially.
+- Select a target output folder using Android's Storage Access Framework (SAF).
+- Real-time per-item status tracking (Pending, Encoding, Completed, Failed, Cancelled) with automatic collision-free file naming.
+- Retry failed items with a single tap.
+
+### 📊 Live Telemetry Console
+- **Live Metrics**: Progress percentage, current/total frames, encoding speed (FPS and realtime multiplier), live output bitrate (kbps / Mbps), stream position, elapsed time, estimated time remaining (ETA), and average quantization scale.
+- **Native Console Log**: Real-time diagnostic stream from PSXAVEnc, CD-XA decoders, and FFmpeg with clear and copy capabilities.
 
 ---
 
@@ -64,31 +86,10 @@ This app was building using **Gemini 4 Hydrogen** from Google AI Studio.
 
 | Specification | Version | Notes |
 | :--- | :--- | :--- |
-| **Minimum SDK** | **23** (Android 6.0 Marshmallow) | Supported by the FFmpeg cross-compilation pipeline |
-| **Target SDK** | **28** (Android 9.0 Pie) | Tuned for stable background service execution |
-| **Compile SDK** | **36** (Android 16 DP) | Built with latest Android toolchain and AGP 9.1+ |
+| **Minimum SDK** | **23** (Android 6.0 Marshmallow) | Supported by FFmpeg cross-compilation pipeline |
+| **Target SDK** | **28** (Android 9.0 Pie) | Tuned for stable foreground service execution |
+| **Compile SDK** | **36** (Android 16 DP) | Built with latest Android Gradle Plugin (AGP) toolchain |
 | **Supported ABIs** | `arm64-v8a`, `armeabi-v7a`, `x86_64` | Native 64-bit and 32-bit CPU architectures |
-
----
-
-## GitHub Actions Workflows
-
-This repository provides two production CI workflows in `.github/workflows/`:
-
-### 1. `build-android.yml` (Android App CI)
-- Automatically checks out the repository and configures JDK 21, Android SDK cmdline-tools, and NDK r26d (`26.1.10909125`).
-- Executes JVM Unit and Robolectric tests pinned to API 34.
-- Compiles the native CMake targets (`libpsxavenc.so` linking `libffmpeg.so`).
-- Assembles both `assembleDebug` and `assembleRelease` APKs.
-- Verifies native library packaging for all architectures in the resulting APKs.
-- Automatically publishes a GitHub Release containing both `psxavenc-debug.apk`, `psxavenc-release.apk`, and `SHA256SUMS.txt` on tag pushes, branch pushes, or manual dispatch.
-- Supports `workflow_dispatch` inputs for `min_sdk` (default: 23), `target_sdk` (default: 28), and optional `release_tag`.
-
-### 2. `build-ffmpeg.yml` (FFmpeg Cross-Compilation)
-- Cross-compiles upstream FFmpeg 7.x (`libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libswscale`) for Android NDK targeting API 23+.
-- Parallel build matrix across `arm64-v8a`, `armeabi-v7a`, and `x86_64`.
-- Stages unversioned runtime `.so` files into `app/src/main/jniLibs/<abi>/` and headers into `app/src/main/cpp/ffmpeg/<abi>/`.
-- Bundles individual ABI archives and generates an aggregated `ffmpeg-android-all-abis.tar.gz` artifact.
 
 ---
 
@@ -97,7 +98,7 @@ This repository provides two production CI workflows in `.github/workflows/`:
 ### Prerequisites
 - JDK 21+
 - Android SDK (with NDK `26.1.10909125` and CMake `3.22.1` installed)
-- Host tools: `curl`, `tar`, `make`, `pkg-config`, `yasm` or `nasm`
+- Host build tools: `curl`, `tar`, `make`, `pkg-config`, `yasm` or `nasm`
 
 ### 1. Cross-Compile FFmpeg (Optional if using bundled prebuilts)
 ```bash
@@ -111,61 +112,82 @@ chmod +x scripts/build_ffmpeg_android.sh
 chmod +x gradlew
 ./gradlew :app:assembleDebug
 ```
-The compiled APK will be generated at:
+The compiled APK will be at:
 `app/build/outputs/apk/debug/app-debug.apk`
 
 ### 3. Build Release APK
 ```bash
 ./gradlew :app:assembleRelease -PminSdk=23 -PtargetSdk=28
 ```
-The compiled APK will be generated at:
+The compiled APK will be at:
 `app/build/outputs/apk/release/app-release.apk`
 
-### 4. Run Tests
+### 4. Run Unit Tests
 ```bash
-./gradlew :app:testDebugUnitTest
+./gradlew :app:testDebugUnitTest --tests com.example.ExampleUnitTest
 ```
 
 ---
 
-## Native Architecture & File Structure
+## Project Structure
 
 ```
 psxavenc-android/
-├── .github/workflows/
-│   ├── build-android.yml         # CI workflow for APK testing and compilation
-│   └── build-ffmpeg.yml          # CI workflow for NDK FFmpeg cross-compilation
+├── .github/
+│   ├── ISSUE_TEMPLATE/           # 8 structured GitHub issue templates + config.yml
+│   └── workflows/
+│       ├── build-android.yml     # APK compilation, test, and release workflow
+│       └── build-ffmpeg.yml      # FFmpeg Android NDK cross-compilation workflow
 ├── app/
 │   ├── src/main/
 │   │   ├── cpp/
-│   │   │   ├── CMakeLists.txt     # Android CMake build definition
-│   │   │   ├── psxavenc_jni.c     # JNI bridge with progress callbacks & cancellation
-│   │   │   ├── libpsxav/          # ADPCM & CD-ROM EDC checksum engine
-│   │   │   │   ├── libpsxav.h
-│   │   │   │   ├── adpcm.c
-│   │   │   │   └── cdrom.c
-│   │   │   └── psxavenc/          # MDEC DCT encoder & format multiplexers
-│   │   │       ├── common.h
-│   │   │       ├── cdrom.c
-│   │   │       ├── decoding.c
-│   │   │       ├── filefmt.c
-│   │   │       ├── mdec.c
-│   │   │       └── psxavenc.c
-│   │   ├── java/com/example/      # Kotlin Jetpack Compose Android UI
-│   │   │   ├── MainActivity.kt
-│   │   │   ├── native/            # JNI wrapper class PsxAvEncNative
-│   │   │   ├── model/             # Format enums & encoder parameters
-│   │   │   ├── service/           # Foreground encoding service & notifications
-│   │   │   ├── viewmodel/         # State management & live telemetry
-│   │   │   └── ui/                # Material 3 Compose screens & parameter cards
-│   │   └── res/                   # Drawables, mipmaps, and adaptive icons
-│   └── build.gradle.kts           # App module configuration
+│   │   │   ├── CMakeLists.txt    # Dual CMake build: libpsxavenc & libpsxavenc_hd
+│   │   │   ├── psxavenc_jni.c    # Unified JNI bridge with callbacks & cancellation
+│   │   │   ├── psxavenc/         # Standard engine (WonderfulToolchain)
+│   │   │   │   ├── common.h
+│   │   │   │   ├── args.c / args.h
+│   │   │   │   ├── decoding.c / decoding.h
+│   │   │   │   ├── filefmt.c / filefmt.h
+│   │   │   │   ├── mdec.c / mdec.h
+│   │   │   │   ├── main.c
+│   │   │   │   └── libpsxav/     # ADPCM & CD-ROM EDC checksum engine
+│   │   │   └── psxavenc-hd/      # High-definition engine (ggieggie)
+│   │   │       └── psxavenc/
+│   │   │           ├── common.h
+│   │   │           ├── decoding.c
+│   │   │           ├── filefmt.c
+│   │   │           ├── mdec.c
+│   │   │           ├── psxavenc.c
+│   │   │           └── libpsxav/
+│   │   ├── java/com/example/
+│   │   │   ├── MainActivity.kt   # Jetpack Compose UI entry point
+│   │   │   ├── jpsxdec/          # Pure-Java jPSXdec engine implementation
+│   │   │   │   ├── JpsxdecEngineRunner.java
+│   │   │   │   ├── JpsxdecMdecEncoder.java
+│   │   │   │   ├── JpsxdecAdpcmEncoder.java
+│   │   │   │   ├── JpsxdecMediaDecoder.java
+│   │   │   │   ├── JpsxdecCdSectorBuilder.java
+│   │   │   │   └── JpsxdecTables.java
+│   │   │   ├── model/            # Encoder models, enums & configuration
+│   │   │   ├── nativebridge/     # IPsxAvEncBridge, standard, HD, and Java bridges
+│   │   │   ├── viewmodel/        # MainViewModel with telemetry & budget advisor
+│   │   │   └── ui/               # M3 Compose cards, tab layout & themes
+│   │   └── res/                  # M3 string resources, drawables & icons
+│   └── build.gradle.kts          # Module configuration
 └── scripts/
-    └── build_ffmpeg_android.sh    # Standalone NDK FFmpeg cross-compilation script
+    └── build_ffmpeg_android.sh   # Standalone FFmpeg cross-compilation script
 ```
+
+---
+
+## Upstream References & Credits
+
+- **WonderfulToolchain / psxavenc**: [https://github.com/WonderfulToolchain/psxavenc](https://github.com/WonderfulToolchain/psxavenc) — Original upstream psxavenc C audio/video encoder by Adrian "asie" Siekierka, Ben "GreaseMonkey" Russell, and spicyjpeg.
+- **jPSXdec**: [https://github.com/m35/jpsxdec](https://github.com/m35/jpsxdec) — PlayStation 1 video, audio, and disc utility by Michael Sabin (m35).
+- **psxavenc-hd**: [https://github.com/ggieggie/psxavenc-hd](https://github.com/ggieggie/psxavenc-hd) — High-definition whole-frame MDEC fork by ggieggie.
 
 ---
 
 ## License
 
-This project is licensed under the **GNU General Public License v2.0 or later** ([GPL-2.0-or-later](LICENSE)), consistent with the upstream `psxavenc` and `psxavenc-hd` projects.
+This project is licensed under the **GNU General Public License v2.0 or later** ([GPL-2.0-or-later](LICENSE)), consistent with the upstream `psxavenc`, `psxavenc-hd`, and `jPSXdec` projects.

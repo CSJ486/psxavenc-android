@@ -180,6 +180,8 @@ void init_format_defaults(args_t *args, format_t format) {
 	args->video_width = 320;
 	args->video_height = 240;
 	args->video_quality = PSX_VIDEO_QUALITY_HIGH;
+	args->video_tune = PSX_VIDEO_TUNE_BALANCED;
+	args->max_threads = 0;
 
 	args->str_fps_num = 15;
 	args->str_fps_den = 1;

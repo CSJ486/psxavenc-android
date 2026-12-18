@@ -183,7 +183,9 @@ static void ffmpeg_av_log_bridge(void *ptr, int level, const char *fmt, va_list 
 	psxavenc_log(tls_active_runtime, mapped_level, "[ffmpeg] %s", line);
 }
 
-static format_t resolve_android_format(const char *format_name, psxavenc_runtime_t *runtime) {
+static format_t resolve_android_format(const char *format_name, psxavenc_runtime_t *runtime, bool *out_whole_frame_hd) {
+	if (out_whole_frame_hd != NULL)
+		*out_whole_frame_hd = false;
 	if (format_name == NULL)
 		return FORMAT_INVALID;
 
@@ -198,17 +200,19 @@ static format_t resolve_android_format(const char *format_name, psxavenc_runtime
 	if (strcmp(format_name, "strv") == 0) return FORMAT_STRV;
 	if (strcmp(format_name, "sbs") == 0) return FORMAT_SBS;
 
-	// Graceful mapping when HD preset names are selected with the standard engine
 	if (strcmp(format_name, "str2") == 0) {
-		psxavenc_log(runtime, PSXAVENC_LOG_INFO, "Standard psxavenc engine mapping 'str2' -> 'str' (2336B sectors)");
+		if (out_whole_frame_hd != NULL) *out_whole_frame_hd = true;
+		psxavenc_log(runtime, PSXAVENC_LOG_INFO, "psxavenc engine: using 'str2' whole-frame VBR HD (2336B sectors)");
 		return FORMAT_STR;
 	}
 	if (strcmp(format_name, "str2cd") == 0) {
-		psxavenc_log(runtime, PSXAVENC_LOG_INFO, "Standard psxavenc engine mapping 'str2cd' -> 'strcd' (2352B sectors)");
+		if (out_whole_frame_hd != NULL) *out_whole_frame_hd = true;
+		psxavenc_log(runtime, PSXAVENC_LOG_INFO, "psxavenc engine: using 'str2cd' whole-frame VBR HD (2352B sectors)");
 		return FORMAT_STRCD;
 	}
 	if (strcmp(format_name, "sbs2") == 0) {
-		psxavenc_log(runtime, PSXAVENC_LOG_INFO, "Standard psxavenc engine mapping 'sbs2' -> 'sbs'");
+		if (out_whole_frame_hd != NULL) *out_whole_frame_hd = true;
+		psxavenc_log(runtime, PSXAVENC_LOG_INFO, "psxavenc engine: using 'sbs2' whole-frame VBR HD");
 		return FORMAT_SBS;
 	}
 
@@ -225,7 +229,8 @@ static bool build_args_from_android_config(
 		return false;
 	}
 
-	format_t fmt = resolve_android_format(config->format_name, runtime);
+	bool whole_frame_hd = false;
+	format_t fmt = resolve_android_format(config->format_name, runtime, &whole_frame_hd);
 	if (fmt == FORMAT_INVALID) {
 		psxavenc_set_error(runtime, PSXAVENC_ERR_ARGS, "Unsupported format: %s", config->format_name);
 		return false;
@@ -239,6 +244,8 @@ static bool build_args_from_android_config(
 	args->swresample_options = config->swresample_options;
 	args->swscale_options = config->swscale_options;
 
+	if (whole_frame_hd)
+		args->flags |= FLAG_STR_WHOLE_FRAME;
 	if (config->quiet)
 		args->flags |= FLAG_QUIET | FLAG_HIDE_PROGRESS;
 	if (config->ignore_aspect_ratio)
@@ -303,6 +310,8 @@ static bool build_args_from_android_config(
 	}
 
 	args->video_quality = config->video_quality;
+	args->video_tune = (config->video_tune >= 0 && config->video_tune <= 2) ? config->video_tune : PSX_VIDEO_TUNE_BALANCED;
+	args->max_threads = config->max_threads;
 	if (config->video_codec >= 0 && config->video_codec < NUM_BS_CODECS)
 		args->video_codec = (bs_codec_t)config->video_codec;
 	else {
@@ -483,16 +492,19 @@ int psxavenc_android_run(
 						args.audio_xa_channel);
 				}
 				const char *q_label = "High (q1)";
-				if (args.video_quality == PSX_VIDEO_QUALITY_AUTO) q_label = "Auto (q1-q8)";
-				else if (args.video_quality == PSX_VIDEO_QUALITY_MEDIUM) q_label = "Medium (q4)";
-				else if (args.video_quality == PSX_VIDEO_QUALITY_LOW) q_label = "Low (q8)";
+				if (args.video_quality == PSX_VIDEO_QUALITY_AUTO) q_label = "Auto (q1-q4)";
+				else if (args.video_quality == PSX_VIDEO_QUALITY_MEDIUM) q_label = "Medium (q2)";
+				else if (args.video_quality == PSX_VIDEO_QUALITY_LOW) q_label = "Compact (q3)";
+				const char *tune_label = (args.video_tune == PSX_VIDEO_TUNE_CRISP) ? "Crisp" : ((args.video_tune == PSX_VIDEO_TUNE_COMPACT) ? "Compact" : "Balanced");
 				psxavenc_log(&runtime, PSXAVENC_LOG_INFO,
-					"Video format: %s, %dx%d, %.2f fps | Quality: %s | ID=0x%04X",
+					"Video format: %s, %dx%d, %.2f fps | Quality: %s (%s) | Threads: %s | ID=0x%04X",
 					bs_codec_labels[args.video_codec],
 					decoder.video_width,
 					decoder.video_height,
 					(double)args.str_fps_num / (double)args.str_fps_den,
 					q_label,
+					tune_label,
+					(args.max_threads == 1) ? "1 (Eco)" : "Turbo Multi-Core",
 					args.str_video_id);
 			}
 			encode_ok = encode_file_str(&args, &decoder, output);

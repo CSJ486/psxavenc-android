@@ -257,6 +257,11 @@ int psxavenc_android_run(
 	settings.video_fps_den = (config->video_fps_den > 0) ? config->video_fps_den : 1;
 	settings.ignore_aspect_ratio = config->ignore_aspect_ratio;
 	settings.video_quality = config->video_quality;
+	settings.video_codec = (config->video_codec >= 0 && config->video_codec <= 2) ? config->video_codec : 0;
+	settings.str_video_id = (config->str_video_id >= 0 && config->str_video_id <= 0xFFFF) ? config->str_video_id : 0x8001;
+	settings.trailing_audio = config->trailing_audio;
+	settings.video_tune = (config->video_tune >= 0 && config->video_tune <= 2) ? config->video_tune : PSX_VIDEO_TUNE_BALANCED;
+	settings.max_threads = config->max_threads;
 
 	if (config->swresample_options != NULL)
 	{
@@ -322,9 +327,12 @@ int psxavenc_android_run(
 		psxavenc_set_error(&settings, PSXAVENC_ERR_OUTPUT, "Could not open output destination: %s", config->output_path);
 		goto cleanup;
 	}
+	setvbuf(output, NULL, _IOFBF, 512 * 1024);
 
-	psxavenc_log(&settings, PSXAVENC_LOG_INFO, "psxavenc-hd: Encoding to format: %s -> %s",
-		config->format_name, config->output_path);
+	psxavenc_log(&settings, PSXAVENC_LOG_INFO, "psxavenc-hd: Encoding %s (tune=%d, threads=%s) -> %s",
+		config->format_name, settings.video_tune,
+		(settings.max_threads == 1) ? "1 (Eco)" : "Turbo Multi-Core",
+		config->output_path);
 
 	bool encode_ok = false;
 	switch (settings.format)
@@ -412,6 +420,7 @@ cleanup:
 		settings.swscale_options = NULL;
 	}
 
+	destroy_vid_encoder_state(&settings);
 	close_av_data(&settings);
 
 	int res = settings.error_code;

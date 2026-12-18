@@ -258,22 +258,44 @@ enum class StrVideoQuality(
     AUTO(
         nativeMode = PsxAvEncNative.VIDEO_QUALITY_AUTO,
         label = "Auto",
-        subtitle = "Buffered q1–q8",
+        subtitle = "Smart VBR (q1–q4)",
     ),
     HIGH(
         nativeMode = PsxAvEncNative.VIDEO_QUALITY_HIGH,
         label = "High",
-        subtitle = "Crisp MDEC (q1)",
+        subtitle = "Ultra Crisp (q1)",
     ),
     MEDIUM(
         nativeMode = PsxAvEncNative.VIDEO_QUALITY_MEDIUM,
         label = "Medium",
-        subtitle = "Balanced (q4)",
+        subtitle = "Balanced (q2)",
     ),
     LOW(
         nativeMode = PsxAvEncNative.VIDEO_QUALITY_LOW,
-        label = "Low",
-        subtitle = "Compact size (q8)",
+        label = "Compact",
+        subtitle = "Sharp Small (q3)",
+    ),
+}
+
+enum class VideoTune(
+    val nativeMode: Int,
+    val label: String,
+    val subtitle: String,
+) {
+    BALANCED(
+        nativeMode = PsxAvEncNative.VIDEO_TUNE_BALANCED,
+        label = "Balanced",
+        subtitle = "Smart noise trim",
+    ),
+    CRISP(
+        nativeMode = PsxAvEncNative.VIDEO_TUNE_CRISP,
+        label = "Crisp",
+        subtitle = "Max detail",
+    ),
+    COMPACT(
+        nativeMode = PsxAvEncNative.VIDEO_TUNE_COMPACT,
+        label = "Compact",
+        subtitle = "Smallest MB size",
     ),
 }
 
@@ -335,6 +357,8 @@ data class EncoderConfig(
     val spuLoopMode: SpuLoopMode = SpuLoopMode.AUTO,
     val loopPointMs: Int = 0,
     val noLeadingDummy: Boolean = false,
+    val videoTune: VideoTune = VideoTune.BALANCED,
+    val turboMultiCore: Boolean = true,
     val quiet: Boolean = false,
     val swresampleOptions: String = "",
     val swscaleOptions: String = "",
@@ -506,6 +530,7 @@ data class EncodingProgress(
     val avgQuantScale: Double = 0.0,
     val encodingSpeed: Double = 0.0,
     val encodingFps: Double = 0.0,
+    val outputBitrateKbps: Double = 0.0,
     val elapsedMs: Long = 0L,
     val estimatedRemainingMs: Long = -1L,
 )

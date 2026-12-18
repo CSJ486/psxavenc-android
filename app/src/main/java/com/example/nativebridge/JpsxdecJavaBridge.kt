@@ -51,6 +51,8 @@ object JpsxdecJavaBridge : IPsxAvEncBridge {
         loopPointMs: Int,
         disableLoop: Boolean,
         noLeadingDummy: Boolean,
+        videoTune: Int,
+        maxThreads: Int,
         swresampleOptions: String?,
         swscaleOptions: String?,
         callback: PsxAvEncCallback?,
@@ -81,6 +83,8 @@ object JpsxdecJavaBridge : IPsxAvEncBridge {
             loopPointMs,
             disableLoop,
             noLeadingDummy,
+            videoTune,
+            maxThreads,
             callback,
         )
     }

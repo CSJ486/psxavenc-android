@@ -23,10 +23,12 @@ freely, subject to the following restrictions:
 */
 
 #include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <libavcodec/avdct.h>
 #include "args.h"
 #include "mdec.h"
@@ -331,13 +333,213 @@ static bool encode_bits(mdec_encoder_state_t *state, int bits, uint32_t val, int
 	return true;
 }
 
+static void pack_and_fdct_range(
+	AVDCT *dct,
+	const uint8_t *y_plane,
+	const uint8_t *c_plane,
+	int pitch,
+	int dct_block_count_x,
+	int16_t *const dct_block_lists[6],
+	int mb_start,
+	int mb_end
+) {
+	for (int mb = mb_start; mb < mb_end; mb++) {
+		int fy = mb / dct_block_count_x;
+		int fx = mb % dct_block_count_x;
+		int block_offs = 64 * mb;
+		int16_t *blocks[6] = {
+			dct_block_lists[0] + block_offs,
+			dct_block_lists[1] + block_offs,
+			dct_block_lists[2] + block_offs,
+			dct_block_lists[3] + block_offs,
+			dct_block_lists[4] + block_offs,
+			dct_block_lists[5] + block_offs
+		};
+
+		for (int y = 0; y < 8; y++) {
+			int cy = fy * 8 + y;
+			int ly = fy * 16 + y;
+			const uint8_t *c_row = c_plane + pitch * cy + fx * 16;
+			const uint8_t *y_row_top = y_plane + pitch * (ly + 0) + fx * 16;
+			const uint8_t *y_row_bot = y_plane + pitch * (ly + 8) + fx * 16;
+			int row_off = y * 8;
+
+			for (int x = 0; x < 8; x++) {
+				int k = row_off + x;
+				blocks[0][k] = (int16_t)c_row[2 * x + 0] - 128;
+				blocks[1][k] = (int16_t)c_row[2 * x + 1] - 128;
+				blocks[2][k] = (int16_t)y_row_top[x + 0] - 128;
+				blocks[3][k] = (int16_t)y_row_top[x + 8] - 128;
+				blocks[4][k] = (int16_t)y_row_bot[x + 0] - 128;
+				blocks[5][k] = (int16_t)y_row_bot[x + 8] - 128;
+			}
+		}
+
+		for (int i = 0; i < 6; i++)
+			dct->fdct(blocks[i]);
+	}
+}
+
+#define MAX_MDEC_WORKERS 4
+
+typedef struct mdec_worker_pool mdec_worker_pool_t;
+
+typedef struct {
+	int worker_id;
+	pthread_t thread;
+	AVDCT *dct;
+	mdec_worker_pool_t *pool;
+	bool started;
+} mdec_worker_t;
+
+struct mdec_worker_pool {
+	pthread_mutex_t mutex;
+	pthread_cond_t start_cond;
+	pthread_cond_t done_cond;
+	bool stop;
+	uint64_t job_seq;
+	int worker_count;
+	int remaining_workers;
+
+	const uint8_t *y_plane;
+	const uint8_t *c_plane;
+	int pitch;
+	int dct_block_count_x;
+	int mb_total;
+	int16_t *const *dct_block_lists;
+
+	mdec_worker_t workers[MAX_MDEC_WORKERS];
+};
+
+static void *mdec_worker_entry(void *arg) {
+	mdec_worker_t *w = (mdec_worker_t *)arg;
+	mdec_worker_pool_t *pool = w->pool;
+	uint64_t last_seq = 0;
+
+	for (;;) {
+		pthread_mutex_lock(&pool->mutex);
+		while (!pool->stop && pool->job_seq == last_seq) {
+			pthread_cond_wait(&pool->start_cond, &pool->mutex);
+		}
+		if (pool->stop) {
+			pthread_mutex_unlock(&pool->mutex);
+			break;
+		}
+		last_seq = pool->job_seq;
+
+		const uint8_t *y_plane = pool->y_plane;
+		const uint8_t *c_plane = pool->c_plane;
+		int pitch = pool->pitch;
+		int blk_x = pool->dct_block_count_x;
+		int mb_total = pool->mb_total;
+		int16_t *const *lists = pool->dct_block_lists;
+		int count = pool->worker_count;
+		pthread_mutex_unlock(&pool->mutex);
+
+		int mb_start = (mb_total * w->worker_id) / count;
+		int mb_end = (mb_total * (w->worker_id + 1)) / count;
+		pack_and_fdct_range(w->dct, y_plane, c_plane, pitch, blk_x, lists, mb_start, mb_end);
+
+		pthread_mutex_lock(&pool->mutex);
+		pool->remaining_workers--;
+		if (pool->remaining_workers == 0)
+			pthread_cond_signal(&pool->done_cond);
+		pthread_mutex_unlock(&pool->mutex);
+	}
+	return NULL;
+}
+
+static mdec_worker_pool_t *create_worker_pool(int max_threads) {
+	if (max_threads == 1)
+		return NULL;
+
+	long cores = sysconf(_SC_NPROCESSORS_ONLN);
+	int cap = (max_threads > 1 && max_threads < MAX_MDEC_WORKERS) ? max_threads : MAX_MDEC_WORKERS;
+	int count = (cores > 1) ? (int)cores : 1;
+	if (count > cap)
+		count = cap;
+	if (count <= 1)
+		return NULL;
+
+	mdec_worker_pool_t *pool = calloc(1, sizeof(mdec_worker_pool_t));
+	if (pool == NULL)
+		return NULL;
+
+	pthread_mutex_init(&pool->mutex, NULL);
+	pthread_cond_init(&pool->start_cond, NULL);
+	pthread_cond_init(&pool->done_cond, NULL);
+	pool->worker_count = count;
+
+	for (int i = 0; i < count; i++) {
+		pool->workers[i].worker_id = i;
+		pool->workers[i].pool = pool;
+		pool->workers[i].dct = avcodec_dct_alloc();
+		if (pool->workers[i].dct == NULL || avcodec_dct_init(pool->workers[i].dct) < 0) {
+			pool->worker_count = i;
+			break;
+		}
+		if (pthread_create(&pool->workers[i].thread, NULL, mdec_worker_entry, &pool->workers[i]) != 0) {
+			av_free(pool->workers[i].dct);
+			pool->workers[i].dct = NULL;
+			pool->worker_count = i;
+			break;
+		}
+		pool->workers[i].started = true;
+	}
+
+	if (pool->worker_count <= 1) {
+		pthread_mutex_lock(&pool->mutex);
+		pool->stop = true;
+		pthread_cond_broadcast(&pool->start_cond);
+		pthread_mutex_unlock(&pool->mutex);
+		for (int i = 0; i < MAX_MDEC_WORKERS; i++) {
+			if (pool->workers[i].started)
+				pthread_join(pool->workers[i].thread, NULL);
+			if (pool->workers[i].dct != NULL)
+				av_free(pool->workers[i].dct);
+		}
+		pthread_cond_destroy(&pool->done_cond);
+		pthread_cond_destroy(&pool->start_cond);
+		pthread_mutex_destroy(&pool->mutex);
+		free(pool);
+		return NULL;
+	}
+
+	return pool;
+}
+
+static void destroy_worker_pool(mdec_worker_pool_t *pool) {
+	if (pool == NULL)
+		return;
+
+	pthread_mutex_lock(&pool->mutex);
+	pool->stop = true;
+	pthread_cond_broadcast(&pool->start_cond);
+	pthread_mutex_unlock(&pool->mutex);
+
+	for (int i = 0; i < pool->worker_count; i++) {
+		if (pool->workers[i].started)
+			pthread_join(pool->workers[i].thread, NULL);
+		if (pool->workers[i].dct != NULL) {
+			av_free(pool->workers[i].dct);
+			pool->workers[i].dct = NULL;
+		}
+	}
+
+	pthread_cond_destroy(&pool->done_cond);
+	pthread_cond_destroy(&pool->start_cond);
+	pthread_mutex_destroy(&pool->mutex);
+	free(pool);
+}
+
 static bool encode_dct_block(
 	mdec_encoder_state_t *state,
 	bs_codec_t codec,
 	const int16_t *block,
 	const int16_t *quant_table,
 	int limit_bytes,
-	bool allow_ac
+	bool allow_ac,
+	int max_ac_idx
 ) {
 	int dc = divide_rounded(block[0], quant_table[0]);
 	dc = state->coeff_clamp_map[dc & 0xFFFF];
@@ -365,11 +567,44 @@ static bool encode_dct_block(
 			return false;
 	}
 
-	if (allow_ac) {
-		for (int i = 1, zeroes = 0; i < 64; i++) {
+	if (allow_ac && max_ac_idx > 1) {
+		int eff_max_ac = max_ac_idx;
+		int hf_prune_start = 64;
+		int dz_shift = 0;
+
+		if (state->video_tune == PSX_VIDEO_TUNE_COMPACT) {
+			if (eff_max_ac > 52)
+				eff_max_ac = 52;
+			hf_prune_start = 24;
+			dz_shift = 3; // qt / 8 deadzone trims invisible noise tails
+		} else if (state->video_tune == PSX_VIDEO_TUNE_BALANCED) {
+			hf_prune_start = 36;
+			dz_shift = 4; // qt / 16 subtle deadzone
+		}
+
+		for (int i = 1, zeroes = 0; i < eff_max_ac; i++) {
 			int ri = dct_zagzig_table[i];
-			int ac = divide_rounded(block[ri], quant_table[ri]);
-			ac = state->coeff_clamp_map[ac & 0xFFFF];
+			int v = block[ri];
+			int qt = quant_table[ri];
+			int ac;
+
+			if (dz_shift == 0) {
+				ac = divide_rounded(v, qt);
+			} else {
+				int abs_v = (v >= 0) ? v : -v;
+				int dz = qt >> dz_shift;
+				if (abs_v <= dz) {
+					ac = 0;
+				} else {
+					int q = (abs_v - dz + (qt >> 1)) / qt;
+					ac = (v >= 0) ? q : -q;
+				}
+			}
+
+			if (i >= hf_prune_start && ac >= -1 && ac <= 1)
+				ac = 0;
+			else
+				ac = state->coeff_clamp_map[ac & 0xFFFF];
 
 			if (ac == 0) {
 				zeroes++;
@@ -398,13 +633,13 @@ static int compute_start_quant_scale(const mdec_encoder_t *encoder) {
 	const mdec_encoder_state_t *state = &(encoder->state);
 
 	if (state->video_quality == PSX_VIDEO_QUALITY_LOW)
-		return 8;
+		return 3; // Compact Crisp (sharp, zero blocking, smaller file size)
 	if (state->video_quality == PSX_VIDEO_QUALITY_MEDIUM)
-		return 4;
+		return 2;
 	if (state->video_quality != PSX_VIDEO_QUALITY_AUTO)
 		return 1; // PSX_VIDEO_QUALITY_HIGH
 
-	// Auto mode: analyze AC energy across macroblocks to adapt smoothly between q=1 and q=8
+	// Auto Smart VBR: analyze AC energy across macroblocks to adapt smoothly between q=1 and q=4
 	int mb_count = ((encoder->video_width + 15) / 16) * ((encoder->video_height + 15) / 16);
 	if (mb_count <= 0)
 		return 1;
@@ -423,19 +658,19 @@ static int compute_start_quant_scale(const mdec_encoder_t *encoder) {
 
 	double avg_ac = (double)total_ac_energy / (double)(mb_count * 4 * 15);
 	int target_q = 1;
-	if (avg_ac > 160.0)
-		target_q = 6;
-	else if (avg_ac > 110.0)
+	if (avg_ac > 155.0)
 		target_q = 4;
-	else if (avg_ac > 70.0)
+	else if (avg_ac > 105.0)
+		target_q = 3;
+	else if (avg_ac > 65.0)
 		target_q = 2;
 	else
 		target_q = 1;
 
-	// Smooth inter-frame transitions to avoid sudden quality pumping
-	int prev_q = (state->auto_prev_target_q >= 1 && state->auto_prev_target_q <= 8) ? state->auto_prev_target_q : target_q;
-	if (target_q > prev_q + 2)
-		target_q = prev_q + 2;
+	// Smooth inter-frame transitions (+1 / -1) to avoid quality pumping
+	int prev_q = (state->auto_prev_target_q >= 1 && state->auto_prev_target_q <= 4) ? state->auto_prev_target_q : target_q;
+	if (target_q > prev_q + 1)
+		target_q = prev_q + 1;
 	else if (target_q < prev_q - 1)
 		target_q = prev_q - 1;
 
@@ -448,6 +683,8 @@ bool init_mdec_encoder(
 	int video_width,
 	int video_height,
 	int video_quality,
+	int video_tune,
+	int max_threads,
 	psxavenc_runtime_t *runtime
 ) {
 	memset(encoder, 0, sizeof(mdec_encoder_t));
@@ -458,6 +695,8 @@ bool init_mdec_encoder(
 
 	mdec_encoder_state_t *state = &(encoder->state);
 	state->video_quality = video_quality;
+	state->video_tune = video_tune;
+	state->max_threads = max_threads;
 	state->auto_prev_target_q = 1;
 
 	state->dct_context = avcodec_dct_alloc();
@@ -495,6 +734,7 @@ bool init_mdec_encoder(
 		return false;
 	}
 
+	state->worker_pool = create_worker_pool(max_threads);
 	init_dct_data(state, video_codec);
 	return true;
 }
@@ -502,6 +742,10 @@ bool init_mdec_encoder(
 void destroy_mdec_encoder(mdec_encoder_t *encoder) {
 	mdec_encoder_state_t *state = &(encoder->state);
 
+	if (state->worker_pool != NULL) {
+		destroy_worker_pool((mdec_worker_pool_t *)state->worker_pool);
+		state->worker_pool = NULL;
+	}
 	if (state->dct_context != NULL) {
 		av_free(state->dct_context);
 		state->dct_context = NULL;
@@ -532,6 +776,7 @@ static bool run_quant_pass(
 	int dct_block_count_y,
 	uint32_t end_of_block,
 	int qscale,
+	int max_ac_idx,
 	bool dc_only_fallback
 ) {
 	mdec_encoder_state_t *state = &(encoder->state);
@@ -542,7 +787,8 @@ static bool run_quant_pass(
 	for (int i = 1; i < 64; i++)
 		quant_table[i] = (int16_t)(quant_dec[i] * qscale);
 
-	memset(state->frame_output, 0, (size_t)state->frame_max_size);
+	// Avoid multi-megabyte memset per pass; header & tail alignment bytes are explicitly written.
+	memset(state->frame_output, 0, 8);
 
 	state->block_type = 0;
 	state->last_dc_values[INDEX_CR] = 0;
@@ -566,7 +812,7 @@ static bool run_quant_pass(
 			for (int i = 0; ok && (i < 6); i++) {
 				const int16_t *blk = state->dct_block_lists[i] + block_offs;
 				bool allow_ac = !dc_only_fallback || (state->bytes_used < (payload_limit - 32));
-				ok = encode_dct_block(state, encoder->video_codec, blk, quant_table, payload_limit, allow_ac);
+				ok = encode_dct_block(state, encoder->video_codec, blk, quant_table, payload_limit, allow_ac, max_ac_idx);
 			}
 		}
 	}
@@ -599,42 +845,26 @@ bool encode_frame_bs(mdec_encoder_t *encoder, const uint8_t *video_frame) {
 
 	int dct_block_count_x = encoder->video_width / 16;
 	int dct_block_count_y = encoder->video_height / 16;
+	int mb_total = dct_block_count_x * dct_block_count_y;
 
-	// Rearrange NV21 Y/C planes into 16x16 macroblocks and apply FFmpeg AVDCT (NEON on ARM64).
-	for (int fx = 0; fx < dct_block_count_x; fx++) {
-		for (int fy = 0; fy < dct_block_count_y; fy++) {
-			int block_offs = 64 * (fy * dct_block_count_x + fx);
-			int16_t *blocks[6] = {
-				state->dct_block_lists[0] + block_offs,
-				state->dct_block_lists[1] + block_offs,
-				state->dct_block_lists[2] + block_offs,
-				state->dct_block_lists[3] + block_offs,
-				state->dct_block_lists[4] + block_offs,
-				state->dct_block_lists[5] + block_offs
-			};
-
-			for (int y = 0; y < 8; y++) {
-				int cy = fy * 8 + y;
-				int ly = fy * 16 + y;
-				const uint8_t *c_row = c_plane + pitch * cy + fx * 16;
-				const uint8_t *y_row_top = y_plane + pitch * (ly + 0) + fx * 16;
-				const uint8_t *y_row_bot = y_plane + pitch * (ly + 8) + fx * 16;
-				int row_off = y * 8;
-
-				for (int x = 0; x < 8; x++) {
-					int k = row_off + x;
-					blocks[0][k] = (int16_t)c_row[2 * x + 0] - 128;
-					blocks[1][k] = (int16_t)c_row[2 * x + 1] - 128;
-					blocks[2][k] = (int16_t)y_row_top[x + 0] - 128;
-					blocks[3][k] = (int16_t)y_row_top[x + 8] - 128;
-					blocks[4][k] = (int16_t)y_row_bot[x + 0] - 128;
-					blocks[5][k] = (int16_t)y_row_bot[x + 8] - 128;
-				}
-			}
-
-			for (int i = 0; i < 6; i++)
-				state->dct_context->fdct(blocks[i]);
+	mdec_worker_pool_t *pool = (mdec_worker_pool_t *)state->worker_pool;
+	if (pool != NULL && mb_total >= 64) {
+		pthread_mutex_lock(&pool->mutex);
+		pool->y_plane = y_plane;
+		pool->c_plane = c_plane;
+		pool->pitch = pitch;
+		pool->dct_block_count_x = dct_block_count_x;
+		pool->mb_total = mb_total;
+		pool->dct_block_lists = state->dct_block_lists;
+		pool->remaining_workers = pool->worker_count;
+		pool->job_seq++;
+		pthread_cond_broadcast(&pool->start_cond);
+		while (pool->remaining_workers > 0) {
+			pthread_cond_wait(&pool->done_cond, &pool->mutex);
 		}
+		pthread_mutex_unlock(&pool->mutex);
+	} else {
+		pack_and_fdct_range(state->dct_context, y_plane, c_plane, pitch, dct_block_count_x, state->dct_block_lists, 0, mb_total);
 	}
 
 	uint32_t end_of_block = (encoder->video_codec == BS_CODEC_V2) ? 0x1FFu : 0x3FFu;
@@ -643,21 +873,80 @@ bool encode_frame_bs(mdec_encoder_t *encoder, const uint8_t *video_frame) {
 		state->auto_prev_target_q = start_q;
 
 	bool fitted = false;
-	for (state->quant_scale = start_q; state->quant_scale < 64; state->quant_scale++) {
-		if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, state->quant_scale, false)) {
-			fitted = true;
-			break;
+	state->quant_scale = start_q;
+	if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, state->quant_scale, 64, false)) {
+		fitted = true;
+	}
+
+	if (!fitted) {
+		int gentle_end = (start_q < 5) ? 5 : start_q;
+		for (int q = start_q + 1; q <= gentle_end && !psxavenc_is_cancelled(encoder->runtime); q++) {
+			if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, q, 64, false)) {
+				state->quant_scale = q;
+				fitted = true;
+				break;
+			}
+		}
+	}
+
+	if (!fitted && !state->whole_frame_hd) {
+		// Progressive HF AC bandwidth trim at crisp low quantizers before raising quant_scale steeply
+		static const int hf_steps[4][2] = {
+			{ 5, 44 },
+			{ 6, 34 },
+			{ 7, 26 },
+			{ 9, 20 }
+		};
+		for (int s = 0; s < 4 && !psxavenc_is_cancelled(encoder->runtime); s++) {
+			if (hf_steps[s][0] < start_q)
+				continue;
+			if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, hf_steps[s][0], hf_steps[s][1], false)) {
+				state->quant_scale = hf_steps[s][0];
+				fitted = true;
+				break;
+			}
 		}
 	}
 
 	if (!fitted) {
-		state->quant_scale = 63;
-		if (!run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, 63, true)) {
-			psxavenc_set_error(encoder->runtime, PSXAVENC_ERR_ENCODE,
-				"Frame %d at %dx%d exceeds CD sector budget even at max quantization (try lower resolution or STR2CD / psxavenc-hd)",
-				state->frame_index, encoder->video_width, encoder->video_height);
-			return false;
+		// Binary search [10..48] with moderate AC trim (~6 passes max instead of linear scan)
+		int lo = (start_q > 10) ? start_q : 10;
+		int hi = 48;
+		int best_q = -1;
+		int ac_limit = state->whole_frame_hd ? 64 : 28;
+		while (lo <= hi && !psxavenc_is_cancelled(encoder->runtime)) {
+			int mid = lo + ((hi - lo) >> 1);
+			if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, mid, ac_limit, false)) {
+				best_q = mid;
+				hi = mid - 1;
+			} else {
+				lo = mid + 1;
+			}
 		}
+		if (best_q > 0) {
+			run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, best_q, ac_limit, false);
+			state->quant_scale = best_q;
+			fitted = true;
+		}
+	}
+
+	if (!fitted && !psxavenc_is_cancelled(encoder->runtime)) {
+		if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, 48, 28, true)) {
+			state->quant_scale = 48;
+			fitted = true;
+		} else if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, 63, 64, true)) {
+			state->quant_scale = 63;
+			fitted = true;
+		}
+	}
+
+	if (!fitted) {
+		if (!psxavenc_is_cancelled(encoder->runtime)) {
+			psxavenc_set_error(encoder->runtime, PSXAVENC_ERR_ENCODE,
+				"Frame %d at %dx%d exceeds sector budget even at max quantization (try Fit 320x240 or STR2CD)",
+				state->frame_index, encoder->video_width, encoder->video_height);
+		}
+		return false;
 	}
 
 	state->uncomp_hwords_used += 2;
@@ -667,10 +956,13 @@ bool encode_frame_bs(mdec_encoder_t *encoder, const uint8_t *video_frame) {
 	state->uncomp_hwords_used = (state->uncomp_hwords_used + 0x3F) & ~0x3F;
 	state->blocks_used = (state->uncomp_hwords_used + 1) >> 1;
 
-	// Frame size rounded up to multiple of 4, safely clamped within frame_max_size.
-	state->bytes_used = (state->bytes_used + 0x3) & ~0x3;
-	if (state->bytes_used > state->frame_max_size)
-		state->bytes_used = state->frame_max_size;
+	// Zero-pad 4-byte alignment tail
+	int aligned_bytes = (state->bytes_used + 0x3) & ~0x3;
+	if (aligned_bytes > state->frame_max_size)
+		aligned_bytes = state->frame_max_size;
+	for (int p = state->bytes_used; p < aligned_bytes; p++)
+		state->frame_output[p] = 0;
+	state->bytes_used = aligned_bytes;
 
 	// MDEC command header (8 bytes)
 	state->frame_output[0x000] = (uint8_t)state->blocks_used;
@@ -698,13 +990,32 @@ int encode_sector_str(
 
 	while (state->frame_data_offset >= state->frame_max_size) {
 		state->frame_index++;
-		state->frame_block_overflow_num += state->frame_block_base_overflow;
-		state->frame_max_size = (state->frame_block_overflow_num / state->frame_block_overflow_den) * 2016;
-		state->frame_block_overflow_num %= state->frame_block_overflow_den;
-		state->frame_data_offset = 0;
+		if (state->whole_frame_hd) {
+			state->frame_max_size = state->whole_frame_alloc_size;
+			state->frame_data_offset = 0;
 
-		if (!encode_frame_bs(encoder, video_frames))
-			return -1;
+			if (!encode_frame_bs(encoder, video_frames))
+				return -1;
+
+			int padded_sectors = (state->bytes_used + 2015) / 2016;
+			if (padded_sectors < 1) padded_sectors = 1;
+			state->frame_max_size = padded_sectors * 2016;
+			if (state->frame_max_size > state->whole_frame_alloc_size)
+				state->frame_max_size = state->whole_frame_alloc_size;
+			if (state->bytes_used < state->frame_max_size)
+				memset(state->frame_output + state->bytes_used, 0, (size_t)(state->frame_max_size - state->bytes_used));
+		} else {
+			state->frame_block_overflow_num += state->frame_block_base_overflow;
+			state->frame_max_size = (state->frame_block_overflow_num / state->frame_block_overflow_den) * 2016;
+			state->frame_block_overflow_num %= state->frame_block_overflow_den;
+			state->frame_data_offset = 0;
+
+			if (!encode_frame_bs(encoder, video_frames))
+				return -1;
+
+			if (state->bytes_used < state->frame_max_size)
+				memset(state->frame_output + state->bytes_used, 0, (size_t)(state->frame_max_size - state->bytes_used));
+		}
 
 		video_frames += frame_size;
 		frames_used++;

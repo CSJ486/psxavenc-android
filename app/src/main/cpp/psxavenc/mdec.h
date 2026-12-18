@@ -24,6 +24,7 @@ freely, subject to the following restrictions:
 
 #pragma once
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <libavcodec/avdct.h>
@@ -34,6 +35,8 @@ typedef struct {
 	int frame_index;
 	int frame_data_offset;
 	int frame_max_size;
+	bool whole_frame_hd;
+	int whole_frame_alloc_size;
 	int frame_block_base_overflow;
 	int frame_block_overflow_num;
 	int frame_block_overflow_den;
@@ -48,9 +51,12 @@ typedef struct {
 	int quant_scale;
 	int quant_scale_sum;
 	int video_quality;
+	int video_tune;
+	int max_threads;
 	int auto_prev_target_q;
 
 	AVDCT *dct_context;
+	void *worker_pool;
 	uint32_t *ac_huffman_map;
 	uint32_t *dc_huffman_map;
 	int16_t *coeff_clamp_map;
@@ -72,6 +78,8 @@ bool init_mdec_encoder(
 	int video_width,
 	int video_height,
 	int video_quality,
+	int video_tune,
+	int max_threads,
 	psxavenc_runtime_t *runtime
 );
 void destroy_mdec_encoder(mdec_encoder_t *encoder);

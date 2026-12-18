@@ -33,7 +33,7 @@ public final class JpsxdecEngineRunner {
     public static final int LOG_ERROR = 3;
 
     private static final long PROGRESS_THROTTLE_MS = 80L;
-    private static final int HD_FRAME_BUFFER_BYTES = 8 * 1024 * 1024;
+    private static final int HD_FRAME_BUFFER_BYTES = 4 * 1024 * 1024;
 
     private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
 
@@ -79,6 +79,68 @@ public final class JpsxdecEngineRunner {
             int loopPointMs,
             boolean disableLoop,
             boolean noLeadingDummy,
+            PsxAvEncCallback callback
+    ) {
+        return encode(
+                inputPath,
+                outputPath,
+                formatName,
+                quiet,
+                fileNumber,
+                channelNumber,
+                cdSpeed,
+                channels,
+                frequency,
+                bitsPerSample,
+                interleave,
+                alignment,
+                loop,
+                videoWidth,
+                videoHeight,
+                videoFpsNum,
+                videoFpsDen,
+                ignoreAspectRatio,
+                videoQuality,
+                videoCodec,
+                strVideoId,
+                trailingAudio,
+                loopPointMs,
+                disableLoop,
+                noLeadingDummy,
+                JpsxdecMdecEncoder.VIDEO_TUNE_BALANCED,
+                0,
+                callback
+        );
+    }
+
+    public int encode(
+            String inputPath,
+            String outputPath,
+            String formatName,
+            boolean quiet,
+            int fileNumber,
+            int channelNumber,
+            int cdSpeed,
+            int channels,
+            int frequency,
+            int bitsPerSample,
+            int interleave,
+            int alignment,
+            boolean loop,
+            int videoWidth,
+            int videoHeight,
+            int videoFpsNum,
+            int videoFpsDen,
+            boolean ignoreAspectRatio,
+            int videoQuality,
+            int videoCodec,
+            int strVideoId,
+            boolean trailingAudio,
+            int loopPointMs,
+            boolean disableLoop,
+            boolean noLeadingDummy,
+            int videoTune,
+            int maxThreads,
             PsxAvEncCallback callback
     ) {
         if (inputPath == null || inputPath.isEmpty() || outputPath == null || outputPath.isEmpty() || formatName == null) {
@@ -142,14 +204,14 @@ public final class JpsxdecEngineRunner {
                     return encodeSpuInterleaved(decoder, outputPath, fmt.equals("vagi"), effChannels, effFreq, effInterleave, effAlign, loop, loopPointMs, disableLoop, noLeadingDummy, quiet, callback);
                 case "sbs":
                 case "sbs2":
-                    return encodeSbs(decoder, outputPath, videoCodec, videoQuality, effFpsNum, effFpsDen, fmt.equals("sbs2") ? HD_FRAME_BUFFER_BYTES : effAlign, fmt.equals("sbs2"), quiet, callback);
+                    return encodeSbs(decoder, outputPath, videoCodec, videoQuality, videoTune, maxThreads, effFpsNum, effFpsDen, fmt.equals("sbs2") ? HD_FRAME_BUFFER_BYTES : effAlign, fmt.equals("sbs2"), quiet, callback);
                 case "str2":
                 case "str2cd":
-                    return encodeStr2(decoder, outputPath, fmt.equals("str2cd"), fileNumber, channelNumber, effCdSpeed, effChannels, effFreq, effBps, videoCodec, videoQuality, strVideoId, effFpsNum, effFpsDen, trailingAudio, quiet, callback);
+                    return encodeStr2(decoder, outputPath, fmt.equals("str2cd"), fileNumber, channelNumber, effCdSpeed, effChannels, effFreq, effBps, videoCodec, videoQuality, videoTune, maxThreads, strVideoId, effFpsNum, effFpsDen, trailingAudio, quiet, callback);
                 case "str":
                 case "strcd":
                 case "strv":
-                    return encodeStrStandard(decoder, outputPath, fmt, fileNumber, channelNumber, effCdSpeed, effChannels, effFreq, effBps, videoCodec, videoQuality, strVideoId, effFpsNum, effFpsDen, trailingAudio, quiet, callback);
+                    return encodeStrStandard(decoder, outputPath, fmt, fileNumber, channelNumber, effCdSpeed, effChannels, effFreq, effBps, videoCodec, videoQuality, videoTune, maxThreads, strVideoId, effFpsNum, effFpsDen, trailingAudio, quiet, callback);
                 default:
                     emitLog(callback, LOG_ERROR, "Unsupported format: " + formatName);
                     return STATUS_ERR_ARGS;
@@ -469,6 +531,8 @@ public final class JpsxdecEngineRunner {
             String outputPath,
             int videoCodec,
             int videoQuality,
+            int videoTune,
+            int maxThreads,
             int fpsNum,
             int fpsDen,
             int alignment,
@@ -489,7 +553,7 @@ public final class JpsxdecEngineRunner {
         long bytesWritten = 0L;
         int frameCount = 0;
 
-        try (JpsxdecMdecEncoder mdec = new JpsxdecMdecEncoder(videoCodec, w, h, videoQuality);
+        try (JpsxdecMdecEncoder mdec = new JpsxdecMdecEncoder(videoCodec, w, h, videoQuality, videoTune, maxThreads);
              OutputStream out = new BufferedOutputStream(new FileOutputStream(outputPath), 65536)) {
             mdec.setFrameMaxSize(alignment);
 
@@ -536,6 +600,8 @@ public final class JpsxdecEngineRunner {
             int bps,
             int videoCodec,
             int videoQuality,
+            int videoTune,
+            int maxThreads,
             int strVideoId,
             int fpsNum,
             int fpsDen,
@@ -604,7 +670,7 @@ public final class JpsxdecEngineRunner {
         long bytesWritten = 0L;
         int sectorCount = 0;
 
-        try (JpsxdecMdecEncoder mdec = new JpsxdecMdecEncoder(videoCodec, w, h, videoQuality);
+        try (JpsxdecMdecEncoder mdec = new JpsxdecMdecEncoder(videoCodec, w, h, videoQuality, videoTune, maxThreads);
              OutputStream out = new BufferedOutputStream(new FileOutputStream(outputPath), 65536)) {
 
             mdec.frameBlockBaseOverflow = (75 * cdSpeed) * videoSectorsPerBlock * fpsDen;
@@ -713,6 +779,8 @@ public final class JpsxdecEngineRunner {
             int bps,
             int videoCodec,
             int videoQuality,
+            int videoTune,
+            int maxThreads,
             int strVideoId,
             int fpsNum,
             int fpsDen,
@@ -753,7 +821,7 @@ public final class JpsxdecEngineRunner {
         int frameBytesUsed = 0;
         boolean videoEos = false;
 
-        try (JpsxdecMdecEncoder mdec = new JpsxdecMdecEncoder(videoCodec, w, h, videoQuality);
+        try (JpsxdecMdecEncoder mdec = new JpsxdecMdecEncoder(videoCodec, w, h, videoQuality, videoTune, maxThreads);
              OutputStream out = new BufferedOutputStream(new FileOutputStream(outputPath), 65536)) {
             mdec.setFrameMaxSize(HD_FRAME_BUFFER_BYTES);
 

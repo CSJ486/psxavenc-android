@@ -30,6 +30,10 @@ public final class JpsxdecMdecEncoder implements Closeable {
     public static final int VIDEO_QUALITY_LOW = 2;
     public static final int VIDEO_QUALITY_AUTO = 3;
 
+    public static final int VIDEO_TUNE_BALANCED = 0;
+    public static final int VIDEO_TUNE_CRISP = 1;
+    public static final int VIDEO_TUNE_COMPACT = 2;
+
     public static final int FORMAT_STR = 0;
     public static final int FORMAT_STRCD = 1;
     public static final int FORMAT_STRV = 2;
@@ -41,6 +45,7 @@ public final class JpsxdecMdecEncoder implements Closeable {
     private final int mbHeight;
     private final int mbCount;
     private final int videoQuality;
+    private final int videoTune;
 
     // 6 blocks per macroblock (Cr, Cb, Y1, Y2, Y3, Y4), 64 DCT coefficients each, column-major MBs
     private final double[] dctBlocks;
@@ -86,6 +91,17 @@ public final class JpsxdecMdecEncoder implements Closeable {
     private final int[] quantTable = new int[64];
 
     public JpsxdecMdecEncoder(int bsCodec, int videoWidth, int videoHeight, int videoQuality) {
+        this(bsCodec, videoWidth, videoHeight, videoQuality, VIDEO_TUNE_BALANCED, 0);
+    }
+
+    public JpsxdecMdecEncoder(
+            int bsCodec,
+            int videoWidth,
+            int videoHeight,
+            int videoQuality,
+            int videoTune,
+            int maxThreads
+    ) {
         if ((videoWidth & 15) != 0 || (videoHeight & 15) != 0 || videoWidth <= 0 || videoHeight <= 0) {
             throw new IllegalArgumentException("Video dimensions must be positive multiples of 16: " + videoWidth + "x" + videoHeight);
         }
@@ -96,10 +112,12 @@ public final class JpsxdecMdecEncoder implements Closeable {
         this.mbHeight = videoHeight >> 4;
         this.mbCount = mbWidth * mbHeight;
         this.videoQuality = videoQuality;
+        this.videoTune = videoTune;
         this.dctBlocks = new double[mbCount * 6 * 64];
 
         int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
-        this.workerCount = Math.min(4, cores);
+        int cappedCores = (maxThreads > 0) ? Math.min(maxThreads, cores) : cores;
+        this.workerCount = Math.min(4, Math.max(1, cappedCores));
         this.workerPool = (this.workerCount > 1 && this.mbCount >= 64)
                 ? Executors.newFixedThreadPool(this.workerCount)
                 : null;
@@ -335,11 +353,12 @@ public final class JpsxdecMdecEncoder implements Closeable {
     }
 
     private int computeStartQuantScale() {
-        if (videoQuality == VIDEO_QUALITY_LOW) return 8;
-        if (videoQuality == VIDEO_QUALITY_MEDIUM) return 4;
+        // Keep all user-selectable quality levels crisp and block-free (q1..q3)
+        if (videoQuality == VIDEO_QUALITY_LOW) return 3;
+        if (videoQuality == VIDEO_QUALITY_MEDIUM) return 2;
         if (videoQuality != VIDEO_QUALITY_AUTO) return 1;
 
-        // Auto mode: evaluate weighted AC energy on Luma blocks and smooth transitions
+        // Auto mode: evaluate weighted AC energy on Luma blocks and smooth transitions across q1..q4
         if (mbCount <= 0) return 1;
         double totalEnergy = 0.0;
         for (int mbIdx = 0; mbIdx < mbCount; mbIdx++) {
@@ -356,19 +375,19 @@ public final class JpsxdecMdecEncoder implements Closeable {
         double avgAc = totalEnergy / (mbCount * 4.0 * 15.0);
         // Scale relative to jPSXdec's PsxMdecIDCT_double (~8x smaller than AVDCT)
         int targetQ;
-        if (avgAc > 20.0) {
-            targetQ = 6;
-        } else if (avgAc > 13.75) {
+        if (avgAc > 19.375) {
             targetQ = 4;
-        } else if (avgAc > 8.75) {
+        } else if (avgAc > 13.125) {
+            targetQ = 3;
+        } else if (avgAc > 8.125) {
             targetQ = 2;
         } else {
             targetQ = 1;
         }
 
-        int prevQ = (autoPrevTargetQ >= 1 && autoPrevTargetQ <= 8) ? autoPrevTargetQ : targetQ;
-        if (targetQ > prevQ + 2) {
-            targetQ = prevQ + 2;
+        int prevQ = (autoPrevTargetQ >= 1 && autoPrevTargetQ <= 4) ? autoPrevTargetQ : targetQ;
+        if (targetQ > prevQ + 1) {
+            targetQ = prevQ + 1;
         } else if (targetQ < prevQ - 1) {
             targetQ = prevQ - 1;
         }
@@ -422,7 +441,14 @@ public final class JpsxdecMdecEncoder implements Closeable {
         return true;
     }
 
-    private boolean encodeDctBlock(int dctOffset, int blockType, int qscale, int payloadLimit, boolean allowAc) {
+    private boolean encodeDctBlock(
+            int dctOffset,
+            int blockType,
+            int qscale,
+            int maxAcIdx,
+            int payloadLimit,
+            boolean allowAc
+    ) {
         final double dcVal = dctBlocks[dctOffset] / JpsxdecTables.PSX_DEFAULT_QUANT_MATRIX[0];
         int dc = (int) Math.round(dcVal);
 
@@ -466,16 +492,45 @@ public final class JpsxdecMdecEncoder implements Closeable {
             }
         }
 
-        if (allowAc) {
+        if (allowAc && maxAcIdx > 1) {
             final int[] zigZag = JpsxdecTables.REVERSE_ZIG_ZAG;
             final int[] qMat = JpsxdecTables.PSX_DEFAULT_QUANT_MATRIX;
             final short[] clamp = JpsxdecTables.COEFF_CLAMP_MAP;
             final int[] acTable = JpsxdecTables.AC_HUFFMAN_TABLE;
 
+            int effAcLimit = Math.min(64, maxAcIdx);
+            if (videoTune == VIDEO_TUNE_COMPACT && effAcLimit > 52) {
+                effAcLimit = 52;
+            }
+
             int zeroes = 0;
-            for (int i = 1; i < 64; i++) {
+            for (int i = 1; i < effAcLimit; i++) {
                 int ri = zigZag[i];
                 double qf = dctBlocks[dctOffset + ri] * 8.0 / (double) (qMat[ri] * qscale);
+                double absQf = (qf >= 0.0) ? qf : -qf;
+
+                if (videoTune != VIDEO_TUNE_CRISP && qscale <= 4) {
+                    if (videoTune == VIDEO_TUNE_BALANCED) {
+                        if (absQf < 0.625 && i >= 24) {
+                            zeroes++;
+                            continue;
+                        }
+                        if (i >= 36 && absQf < 1.15) {
+                            zeroes++;
+                            continue;
+                        }
+                    } else if (videoTune == VIDEO_TUNE_COMPACT) {
+                        if (absQf < 0.72 && i >= 16) {
+                            zeroes++;
+                            continue;
+                        }
+                        if (i >= 24 && absQf < 1.35) {
+                            zeroes++;
+                            continue;
+                        }
+                    }
+                }
+
                 int ac = clamp[((int) Math.round(qf)) & 0xFFFF];
                 if (ac == 0) {
                     zeroes++;
@@ -497,8 +552,8 @@ public final class JpsxdecMdecEncoder implements Closeable {
         return true;
     }
 
-    private boolean runQuantPass(int qscale, boolean dcOnlyFallback) {
-        Arrays.fill(frameOutput, 0, frameMaxSize, (byte) 0);
+    private boolean runQuantPass(int qscale, int maxAcIdx, boolean dcOnlyFallback) {
+        Arrays.fill(frameOutput, 0, Math.min(8, frameMaxSize), (byte) 0);
 
         prevCrDc = 0;
         prevCbDc = 0;
@@ -522,7 +577,7 @@ public final class JpsxdecMdecEncoder implements Closeable {
             int dctBase = mbIdx * 384;
             for (int b = 0; b < 6; b++) {
                 boolean allowAc = !dcOnlyFallback || (bytesUsed < (payloadLimit - 32));
-                if (!encodeDctBlock(dctBase + b * 64, b, qscale, payloadLimit, allowAc)) {
+                if (!encodeDctBlock(dctBase + b * 64, b, qscale, maxAcIdx, payloadLimit, allowAc)) {
                     return false;
                 }
             }
@@ -549,16 +604,75 @@ public final class JpsxdecMdecEncoder implements Closeable {
         }
 
         boolean fitted = false;
-        for (quantScale = startQ; quantScale < 64; quantScale++) {
-            if (runQuantPass(quantScale, false)) {
+        for (int q = startQ; q <= 4; q++) {
+            if (runQuantPass(q, 64, false)) {
+                quantScale = q;
                 fitted = true;
                 break;
             }
         }
 
+        // Progressive high-frequency AC trim before raising qscale high enough to cause blocking
+        if (!fitted) {
+            final int[] trimQs = { 5, 6, 7, 9 };
+            final int[] trimAcs = { 44, 34, 26, 20 };
+            for (int i = 0; i < trimQs.length; i++) {
+                int tq = Math.max(startQ, trimQs[i]);
+                if (runQuantPass(tq, trimAcs[i], false)) {
+                    quantScale = tq;
+                    fitted = true;
+                    break;
+                }
+            }
+        }
+
+        // Fast binary search on qscale in [10..48] for constrained CD budgets
+        if (!fitted) {
+            int lo = Math.max(10, startQ);
+            int hi = 48;
+            int bestQ = -1;
+            int lastPassQ = -1;
+            int bestBytes = 0;
+            int bestHwords = 0;
+            if (lo <= hi) {
+                while (lo <= hi) {
+                    int mid = (lo + hi) >>> 1;
+                    lastPassQ = mid;
+                    if (runQuantPass(mid, 28, false)) {
+                        bestQ = mid;
+                        bestBytes = bytesUsed;
+                        bestHwords = uncompHwordsUsed;
+                        hi = mid - 1;
+                    } else {
+                        lo = mid + 1;
+                    }
+                }
+                if (bestQ > 0) {
+                    if (bestQ != lastPassQ) {
+                        runQuantPass(bestQ, 28, false);
+                    } else {
+                        bytesUsed = bestBytes;
+                        uncompHwordsUsed = bestHwords;
+                    }
+                    quantScale = bestQ;
+                    fitted = true;
+                }
+            }
+        }
+
+        if (!fitted) {
+            for (int q = 49; q < 64; q++) {
+                if (runQuantPass(q, 20, false)) {
+                    quantScale = q;
+                    fitted = true;
+                    break;
+                }
+            }
+        }
+
         if (!fitted) {
             quantScale = 63;
-            if (!runQuantPass(63, true)) {
+            if (!runQuantPass(63, 1, true)) {
                 return false;
             }
         }
@@ -570,10 +684,13 @@ public final class JpsxdecMdecEncoder implements Closeable {
         uncompHwordsUsed = (uncompHwordsUsed + 0x3F) & ~0x3F;
         blocksUsed = (uncompHwordsUsed + 1) >>> 1;
 
-        // Round frame size up to multiple of 4 within budget
+        // Round frame size up to multiple of 4 within budget and zero-pad tail once
         bytesUsed = (bytesUsed + 3) & ~3;
         if (bytesUsed > frameMaxSize) {
             bytesUsed = frameMaxSize;
+        }
+        if (bytesUsed < frameMaxSize) {
+            Arrays.fill(frameOutput, bytesUsed, frameMaxSize, (byte) 0);
         }
 
         int version = (bsCodec == BS_CODEC_V2) ? 2 : 3;

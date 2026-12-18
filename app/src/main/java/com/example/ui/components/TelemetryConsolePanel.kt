@@ -318,6 +318,20 @@ fun TelemetryDashboardCard(
             "—"
         }
 
+        val bitrateDisplay = when {
+            progress.outputBitrateKbps >= 1000.0 ->
+                String.format(Locale.US, "%.2f Mbps", progress.outputBitrateKbps / 1000.0)
+            progress.outputBitrateKbps > 0.0 ->
+                String.format(Locale.US, "%.0f kbps", progress.outputBitrateKbps)
+            else -> "—"
+        }
+
+        val streamPosDisplay = if (progress.currentPtsUs >= 0L) {
+            MainViewModel.formatDuration(progress.currentPtsUs / 1000L)
+        } else {
+            "—"
+        }
+
         val etaDisplay = when {
             status is EncodeStatus.Completed -> "00:00"
             progress.estimatedRemainingMs >= 0L -> MainViewModel.formatDuration(progress.estimatedRemainingMs)
@@ -400,6 +414,26 @@ fun TelemetryDashboardCard(
             TelemetryMetricTile(
                 label = stringResource(R.string.metric_quant),
                 value = quantDisplay,
+                highlight = false,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TelemetryMetricTile(
+                label = stringResource(R.string.metric_bitrate),
+                value = bitrateDisplay,
+                highlight = status.isActive && progress.outputBitrateKbps > 0.0,
+                modifier = Modifier.weight(1f),
+            )
+            TelemetryMetricTile(
+                label = stringResource(R.string.metric_stream_pos),
+                value = streamPosDisplay,
                 highlight = false,
                 modifier = Modifier.weight(1f),
             )

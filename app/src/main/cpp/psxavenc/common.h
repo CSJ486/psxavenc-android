@@ -39,11 +39,16 @@ freely, subject to the following restrictions:
 extern "C" {
 #endif
 
-// Video STR quality presets (High q1, Medium q4, Low q8, Auto buffered q1-q8)
+// Video STR quality presets (High q1, Medium q2, Compact q3, Auto Smart VBR q1-q4)
 #define PSX_VIDEO_QUALITY_HIGH   0
 #define PSX_VIDEO_QUALITY_MEDIUM 1
 #define PSX_VIDEO_QUALITY_LOW    2
 #define PSX_VIDEO_QUALITY_AUTO   3
+
+// Video tune modes for noise/bandwidth vs file-size trade-off
+#define PSX_VIDEO_TUNE_BALANCED  0
+#define PSX_VIDEO_TUNE_CRISP     1
+#define PSX_VIDEO_TUNE_COMPACT   2
 
 // Android library return codes (replaces process-killing exit() calls)
 #define PSXAVENC_OK            0
@@ -103,6 +108,8 @@ typedef struct {
 	int loop_point_ms;     // -1 = auto-detect unless disable_loop; >= 0 = explicit ms
 	bool disable_loop;     // -n / -L override auto-detection
 	bool no_leading_dummy; // -D: skip 16-byte silent block at SPU start
+	int video_tune;        // 0=Balanced, 1=Crisp, 2=Compact
+	int max_threads;       // 0=Auto (up to 4 workers), 1=Single-threaded eco
 
 	const char *swresample_options;
 	const char *swscale_options;

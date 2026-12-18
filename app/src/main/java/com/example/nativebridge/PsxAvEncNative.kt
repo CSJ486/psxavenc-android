@@ -63,6 +63,8 @@ interface IPsxAvEncBridge {
         loopPointMs: Int,
         disableLoop: Boolean,
         noLeadingDummy: Boolean,
+        videoTune: Int = PsxAvEncNative.VIDEO_TUNE_BALANCED,
+        maxThreads: Int = 0,
         swresampleOptions: String?,
         swscaleOptions: String?,
         callback: PsxAvEncCallback?,
@@ -151,6 +153,8 @@ object PsxAvEncStandardBridge : IPsxAvEncBridge {
         loopPointMs: Int,
         disableLoop: Boolean,
         noLeadingDummy: Boolean,
+        videoTune: Int,
+        maxThreads: Int,
         swresampleOptions: String?,
         swscaleOptions: String?,
         callback: PsxAvEncCallback?,
@@ -239,6 +243,8 @@ object PsxAvEncHdBridge : IPsxAvEncBridge {
         loopPointMs: Int,
         disableLoop: Boolean,
         noLeadingDummy: Boolean,
+        videoTune: Int,
+        maxThreads: Int,
         swresampleOptions: String?,
         swscaleOptions: String?,
         callback: PsxAvEncCallback?,
@@ -293,6 +299,11 @@ object PsxAvEncNative {
     const val VIDEO_QUALITY_MEDIUM = 1
     const val VIDEO_QUALITY_LOW = 2
     const val VIDEO_QUALITY_AUTO = 3
+
+    // Perceptual video tune modes (matching common.h)
+    const val VIDEO_TUNE_BALANCED = 0
+    const val VIDEO_TUNE_CRISP = 1
+    const val VIDEO_TUNE_COMPACT = 2
 
     // BS video codecs (matching common.h)
     const val BS_CODEC_V2 = 0
@@ -395,6 +406,8 @@ object PsxAvEncNative {
         loopPointMs: Int,
         disableLoop: Boolean,
         noLeadingDummy: Boolean,
+        videoTune: Int = VIDEO_TUNE_BALANCED,
+        maxThreads: Int = 0,
         swresampleOptions: String?,
         swscaleOptions: String?,
         callback: PsxAvEncCallback?,
@@ -404,7 +417,8 @@ object PsxAvEncNative {
             channels, frequency, bitsPerSample, interleave, alignment, loop,
             videoWidth, videoHeight, videoFpsNum, videoFpsDen, ignoreAspectRatio,
             videoQuality, videoCodec, strVideoId, trailingAudio, loopPointMs,
-            disableLoop, noLeadingDummy, swresampleOptions, swscaleOptions, callback
+            disableLoop, noLeadingDummy, videoTune, maxThreads,
+            swresampleOptions, swscaleOptions, callback,
         )
     }
 

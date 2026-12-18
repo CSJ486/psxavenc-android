@@ -454,19 +454,30 @@ bool encode_file_str(const args_t *args, decoder_t *decoder, FILE *output) {
 	memset(&audio_state, 0, sizeof(psx_audio_encoder_state_t));
 
 	mdec_encoder_t encoder;
-	if (!init_mdec_encoder(&encoder, args->video_codec, decoder->video_width, decoder->video_height, args->video_quality, args->runtime))
+	if (!init_mdec_encoder(&encoder, args->video_codec, decoder->video_width, decoder->video_height, args->video_quality, args->video_tune, args->max_threads, args->runtime))
 		return false;
 
+	bool is_whole_frame_hd = (args->flags & FLAG_STR_WHOLE_FRAME) != 0;
 	encoder.state.frame_block_base_overflow = (75 * args->str_cd_speed) * video_sectors_per_block * args->str_fps_den;
 	encoder.state.frame_block_overflow_den = interleave * args->str_fps_num;
 	double frame_size = (double)encoder.state.frame_block_base_overflow / (double)encoder.state.frame_block_overflow_den;
 
-	if (!(args->flags & FLAG_QUIET))
-		psxavenc_log(args->runtime, PSXAVENC_LOG_INFO, "Frame size budget: %.2f sectors", frame_size);
+	int alloc_bytes;
+	if (is_whole_frame_hd) {
+		alloc_bytes = 4 * 1024 * 1024;
+		encoder.state.whole_frame_hd = true;
+		encoder.state.whole_frame_alloc_size = alloc_bytes;
+		if (!(args->flags & FLAG_QUIET))
+			psxavenc_log(args->runtime, PSXAVENC_LOG_INFO, "Whole-frame VBR HD mode active (unbounded frame sectors)");
+	} else {
+		int max_frame_sectors = (int)ceil(frame_size);
+		if (max_frame_sectors < 1) max_frame_sectors = 1;
+		alloc_bytes = 2016 * max_frame_sectors;
+		if (!(args->flags & FLAG_QUIET))
+			psxavenc_log(args->runtime, PSXAVENC_LOG_INFO, "Frame size budget: %.2f sectors", frame_size);
+	}
 
-	int max_frame_sectors = (int)ceil(frame_size);
-	if (max_frame_sectors < 1) max_frame_sectors = 1;
-	encoder.state.frame_output = malloc((size_t)(2016 * max_frame_sectors));
+	encoder.state.frame_output = malloc((size_t)alloc_bytes);
 	if (encoder.state.frame_output == NULL) {
 		destroy_mdec_encoder(&encoder);
 		psxavenc_set_error(args->runtime, PSXAVENC_ERR_ALLOC, "Out of memory allocating MDEC frame buffer");
@@ -482,7 +493,7 @@ bool encode_file_str(const args_t *args, decoder_t *decoder, FILE *output) {
 	uint8_t *last_video_frame = malloc((size_t)video_frame_bytes);
 	bool has_last_video_frame = false;
 
-	int frames_needed = (int)ceil((double)video_sectors_per_block / frame_size);
+	int frames_needed = is_whole_frame_hd ? 2 : (int)ceil((double)video_sectors_per_block / frame_size);
 	if (frames_needed < 2)
 		frames_needed = 2;
 
@@ -619,17 +630,24 @@ bool encode_file_strspu(const args_t *args, decoder_t *decoder, FILE *output) {
 
 bool encode_file_sbs(const args_t *args, decoder_t *decoder, FILE *output) {
 	mdec_encoder_t encoder;
-	if (!init_mdec_encoder(&encoder, args->video_codec, decoder->video_width, decoder->video_height, args->video_quality, args->runtime))
+	if (!init_mdec_encoder(&encoder, args->video_codec, decoder->video_width, decoder->video_height, args->video_quality, args->video_tune, args->max_threads, args->runtime))
 		return false;
 
-	encoder.state.frame_output = malloc((size_t)args->alignment);
+	bool is_whole_frame_hd = (args->flags & FLAG_STR_WHOLE_FRAME) != 0;
+	int alloc_size = is_whole_frame_hd
+		? ((args->alignment > (2 * 1024 * 1024)) ? args->alignment : (2 * 1024 * 1024))
+		: args->alignment;
+
+	encoder.state.frame_output = malloc((size_t)alloc_size);
 	if (encoder.state.frame_output == NULL) {
 		destroy_mdec_encoder(&encoder);
 		psxavenc_set_error(args->runtime, PSXAVENC_ERR_ALLOC, "Out of memory allocating SBS frame buffer");
 		return false;
 	}
+	encoder.state.whole_frame_hd = is_whole_frame_hd;
+	encoder.state.whole_frame_alloc_size = alloc_size;
 	encoder.state.frame_data_offset = 0;
-	encoder.state.frame_max_size = args->alignment;
+	encoder.state.frame_max_size = alloc_size;
 	encoder.state.quant_scale_sum = 0;
 
 	int64_t fallback_start_ms = psxavenc_monotonic_ms();
@@ -648,7 +666,11 @@ bool encode_file_sbs(const args_t *args, decoder_t *decoder, FILE *output) {
 		}
 
 		retire_av_data(decoder, 0, 1);
-		if (!write_bytes_checked(args, output, encoder.state.frame_output, (size_t)args->alignment)) {
+		size_t write_len = is_whole_frame_hd ? (size_t)encoder.state.bytes_used : (size_t)args->alignment;
+		if (!is_whole_frame_hd && encoder.state.bytes_used < args->alignment) {
+			memset(encoder.state.frame_output + encoder.state.bytes_used, 0, (size_t)(args->alignment - encoder.state.bytes_used));
+		}
+		if (!write_bytes_checked(args, output, encoder.state.frame_output, write_len)) {
 			success = false;
 			break;
 		}

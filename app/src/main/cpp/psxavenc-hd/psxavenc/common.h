@@ -44,10 +44,12 @@ freely, subject to the following restrictions:
 #include <libavutil/log.h>
 #include <libavutil/mathematics.h>
 #include <libavcodec/avcodec.h>
+#include <libavcodec/avdct.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
 #include <libpsxav.h>
+#include <pthread.h>
 
 #define NUM_FORMATS   9
 #define FORMAT_XA     0
@@ -67,11 +69,16 @@ freely, subject to the following restrictions:
 #define FORMAT_SBS    12
 #define TOTAL_HD_FORMAT_NAMES 13
 
-// Video STR quality presets
+// Video STR quality presets (High q1, Medium q2, Compact q3, Auto Smart VBR q1-q4)
 #define PSX_VIDEO_QUALITY_HIGH   0
 #define PSX_VIDEO_QUALITY_MEDIUM 1
 #define PSX_VIDEO_QUALITY_LOW    2
 #define PSX_VIDEO_QUALITY_AUTO   3
+
+// Video tune modes
+#define PSX_VIDEO_TUNE_BALANCED  0
+#define PSX_VIDEO_TUNE_CRISP     1
+#define PSX_VIDEO_TUNE_COMPACT   2
 
 // Android library return codes
 #define PSXAVENC_OK            0
@@ -125,12 +132,14 @@ typedef struct {
 	bool ignore_aspect_ratio;
 	int video_quality;
 
-	int video_codec;
-	int str_video_id;
+	int video_codec;       // 0=v2, 1=v3, 2=v3dc
+	int str_video_id;      // Default 0x8001
 	bool trailing_audio;
 	int loop_point_ms;
 	bool disable_loop;
 	bool no_leading_dummy;
+	int video_tune;        // 0=Balanced, 1=Crisp, 2=Compact
+	int max_threads;       // 0=Auto (up to 4 workers), 1=Single-threaded eco
 
 	const char *swresample_options;
 	const char *swscale_options;
@@ -143,6 +152,8 @@ typedef struct {
 	int frame_block_base_overflow;
 	int frame_block_overflow_num;
 	int frame_block_overflow_den;
+	int block_type;
+	int16_t last_dc_values[3];
 	uint16_t bits_value;
 	int bits_left;
 	uint8_t *frame_output;
@@ -151,7 +162,13 @@ typedef struct {
 	int uncomp_hwords_used;
 	int quant_scale;
 	int quant_scale_sum;
-	float *dct_block_lists[6];
+	int auto_prev_target_q;
+	AVDCT *dct_context;
+	void *worker_pool;
+	uint32_t *ac_huffman_map;
+	uint32_t *dc_huffman_map;
+	int16_t *coeff_clamp_map;
+	int16_t *dct_block_lists[6];
 } vid_encoder_state_t;
 
 typedef struct {
@@ -166,6 +183,15 @@ typedef struct {
 	struct SwrContext* resampler;
 	struct SwsContext* scaler;
 	AVFrame* frame;
+
+	size_t audio_buf_cap;
+	size_t video_buf_cap_frames;
+	uint8_t *audio_resample_buf;
+	size_t audio_resample_buf_cap;
+	bool audio_eof;
+	bool video_eof;
+	bool audio_flushed;
+	bool video_flushed;
 
 	int sample_count_mul;
 	double video_next_pts;
@@ -192,6 +218,11 @@ typedef struct settings_s {
 	int video_fps_den; // FPS denominator
 	bool ignore_aspect_ratio;
 	int video_quality;
+	int video_codec;
+	int str_video_id;
+	bool trailing_audio;
+	int video_tune;
+	int max_threads;
 
 	char *swresample_options;
 	char *swscale_options;
@@ -243,6 +274,7 @@ bool encode_file_sbs(settings_t *settings, FILE *output);
 // mdec.c
 bool encode_frame_bs(uint8_t *video_frame, settings_t *settings);
 void encode_sector_str(uint8_t *video_frames, uint8_t *output, settings_t *settings);
+void destroy_vid_encoder_state(settings_t *settings);
 
 // psxavenc.c Android NDK support
 int64_t psxavenc_monotonic_ms(void);

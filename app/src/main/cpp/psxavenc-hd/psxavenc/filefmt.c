@@ -343,14 +343,18 @@ bool encode_file_str(settings_t *settings, FILE *output)
 
 	memset(&audio_state, 0, sizeof(psx_audio_encoder_state_t));
 
-	// Dedicated 10MB whole-frame buffer for High-Definition MDEC encoding
-	const size_t BIG_FRAME_BUFFER_SIZE = 10 * 1024 * 1024;
+	// 4MB whole-frame buffer keeps L2/L3 cache hot while giving huge headroom for 1280x768 q1 MDEC frames
+	const size_t BIG_FRAME_BUFFER_SIZE = 4 * 1024 * 1024;
 	settings->state_vid.frame_output = (uint8_t *)malloc(BIG_FRAME_BUFFER_SIZE);
 	if (!settings->state_vid.frame_output)
 	{
-		psxavenc_set_error(settings, PSXAVENC_ERR_ALLOC, "Failed to allocate 10MB HD frame buffer");
+		psxavenc_set_error(settings, PSXAVENC_ERR_ALLOC, "Failed to allocate 4MB HD frame buffer");
 		return false;
 	}
+
+	int video_frame_bytes = (settings->video_width * settings->video_height * 3) / 2;
+	uint8_t *last_video_frame = malloc((size_t)video_frame_bytes);
+	bool has_last_video_frame = false;
 
 	settings->state_vid.frame_index = 0;
 	settings->state_vid.frame_data_offset = 0;
@@ -372,25 +376,52 @@ bool encode_file_str(settings_t *settings, FILE *output)
 			break;
 		}
 
-		if (!ensure_av_data(settings, audio_samples_per_sector * settings->channels, 1))
+		ensure_av_data(settings, audio_samples_per_sector * settings->channels, 1);
+		if (settings->error_code != PSXAVENC_OK)
 		{
-			if (settings->end_of_input && settings->state_vid.frame_data_offset >= settings->state_vid.bytes_used)
-			{
-				break;
-			}
+			success = false;
+			break;
 		}
 
-		if ((j % interleave) < video_sectors_per_block)
+		bool have_unfinished_frame = (settings->state_vid.frame_data_offset < settings->state_vid.bytes_used);
+		bool have_more_frames = (settings->video_frame_count > 0);
+		if (settings->end_of_input && !have_unfinished_frame && !have_more_frames)
+		{
+			break;
+		}
+
+		bool is_video_sector;
+		if (audio_samples_per_sector == 0)
+			is_video_sector = true;
+		else if (settings->trailing_audio)
+			is_video_sector = (j % interleave) < video_sectors_per_block;
+		else
+			is_video_sector = (j % interleave) > 0;
+
+		if (is_video_sector)
 		{
 			// Video sector
 			init_sector_buffer_video(buffer, settings);
 
-			if (settings->state_vid.frame_data_offset >= settings->state_vid.bytes_used)
+			if (!have_unfinished_frame)
 			{
-				settings->state_vid.frame_index++;
-				if (!encode_frame_bs(settings->video_frames, settings))
+				uint8_t *src_frame = settings->video_frames;
+				if (settings->video_frame_count > 0 && last_video_frame != NULL)
 				{
-					if (!psxavenc_is_cancelled(settings))
+					memcpy(last_video_frame, settings->video_frames, (size_t)video_frame_bytes);
+					has_last_video_frame = true;
+				}
+				else if (src_frame == NULL)
+				{
+					if (!has_last_video_frame)
+						break;
+					src_frame = last_video_frame;
+				}
+
+				settings->state_vid.frame_index++;
+				if (!encode_frame_bs(src_frame, settings))
+				{
+					if (!psxavenc_is_cancelled(settings) && settings->error_code == PSXAVENC_OK)
 					{
 						psxavenc_set_error(settings, PSXAVENC_ERR_ENCODE, "Failed encoding MDEC video frame %d", settings->state_vid.frame_index);
 					}
@@ -426,9 +457,9 @@ bool encode_file_str(settings_t *settings, FILE *output)
 			buffer[headerOffset + 0] = 0x60;
 			buffer[headerOffset + 1] = 0x01;
 
-			// Chunk type = MDEC data
-			buffer[headerOffset + 2] = 0x01;
-			buffer[headerOffset + 3] = 0x80;
+			// Chunk type = MDEC data (str_video_id, default 0x8001)
+			buffer[headerOffset + 2] = (uint8_t)settings->str_video_id;
+			buffer[headerOffset + 3] = (uint8_t)(settings->str_video_id >> 8);
 
 			// Chunk index / total chunks
 			buffer[headerOffset + 4] = (uint8_t)(chunk_index & 0xFF);
@@ -443,11 +474,18 @@ bool encode_file_str(settings_t *settings, FILE *output)
 			buffer[headerOffset + 10] = (uint8_t)((fi >> 16) & 0xFF);
 			buffer[headerOffset + 11] = (uint8_t)((fi >> 24) & 0xFF);
 
-			// Width and Height
+			// Encoded frame byte count & Width / Height
+			int bu = settings->state_vid.bytes_used;
+			buffer[headerOffset + 0x0C] = (uint8_t)(bu & 0xFF);
+			buffer[headerOffset + 0x0D] = (uint8_t)((bu >> 8) & 0xFF);
+			buffer[headerOffset + 0x0E] = (uint8_t)((bu >> 16) & 0xFF);
+			buffer[headerOffset + 0x0F] = (uint8_t)((bu >> 24) & 0xFF);
+
 			buffer[headerOffset + 0x10] = (uint8_t)(settings->video_width & 0xFF);
 			buffer[headerOffset + 0x11] = (uint8_t)((settings->video_width >> 8) & 0xFF);
 			buffer[headerOffset + 0x12] = (uint8_t)(settings->video_height & 0xFF);
 			buffer[headerOffset + 0x13] = (uint8_t)((settings->video_height >> 8) & 0xFF);
+			memcpy(buffer + headerOffset + 0x14, settings->state_vid.frame_output, 8);
 
 			if (remaining > 0)
 			{
@@ -534,31 +572,30 @@ bool encode_file_str(settings_t *settings, FILE *output)
 		psxavenc_report_progress(settings, settings->state_vid.frame_index, current_pts_us, avg_q, speed, false);
 	}
 
+	if (last_video_frame != NULL)
+		free(last_video_frame);
 	free(settings->state_vid.frame_output);
 	settings->state_vid.frame_output = NULL;
-
-	for (int i = 0; i < 6; i++)
-	{
-		if (settings->state_vid.dct_block_lists[i] != NULL)
-		{
-			free(settings->state_vid.dct_block_lists[i]);
-			settings->state_vid.dct_block_lists[i] = NULL;
-		}
-	}
+	destroy_vid_encoder_state(settings);
 
 	return success;
 }
 
 bool encode_file_sbs(settings_t *settings, FILE *output)
 {
-	settings->state_vid.frame_output = malloc(settings->alignment);
+	bool is_sbs2 = (settings->format == FORMAT_SBS2);
+	int alloc_size = is_sbs2
+		? ((settings->alignment > (2 * 1024 * 1024)) ? settings->alignment : (2 * 1024 * 1024))
+		: settings->alignment;
+
+	settings->state_vid.frame_output = malloc((size_t)alloc_size);
 	if (!settings->state_vid.frame_output)
 	{
 		psxavenc_set_error(settings, PSXAVENC_ERR_ALLOC, "Out of memory allocating SBS frame output");
 		return false;
 	}
 	settings->state_vid.frame_data_offset = 0;
-	settings->state_vid.frame_max_size = settings->alignment;
+	settings->state_vid.frame_max_size = alloc_size;
 	settings->state_vid.quant_scale_sum = 0;
 
 	bool success = true;
@@ -570,44 +607,41 @@ bool encode_file_sbs(settings_t *settings, FILE *output)
 			break;
 		}
 
+		settings->state_vid.frame_index = j + 1;
 		if (!encode_frame_bs(settings->video_frames, settings))
 		{
 			success = false;
 			break;
 		}
 
-		if (fwrite(settings->state_vid.frame_output, settings->alignment, 1, output) != 1)
+		size_t write_len = is_sbs2 ? (size_t)settings->state_vid.bytes_used : (size_t)settings->alignment;
+		if (!is_sbs2 && settings->state_vid.bytes_used < settings->alignment)
+			memset(settings->state_vid.frame_output + settings->state_vid.bytes_used, 0, (size_t)(settings->alignment - settings->state_vid.bytes_used));
+
+		if (fwrite(settings->state_vid.frame_output, write_len, 1, output) != 1)
 		{
 			psxavenc_set_error(settings, PSXAVENC_ERR_OUTPUT, "Failed writing SBS frame %d", j);
 			success = false;
 			break;
 		}
-		settings->bytes_written += settings->alignment;
+		settings->bytes_written += (int64_t)write_len;
 
 		int64_t elapsed_ms = psxavenc_monotonic_ms() - settings->start_time_ms;
 		double elapsed_sec = (elapsed_ms > 0) ? ((double)elapsed_ms / 1000.0) : 0.001;
-		double avg_q = (j > 0) ? ((double)settings->state_vid.quant_scale_sum / (double)j) : 0.0;
+		double avg_q = (double)settings->state_vid.quant_scale_sum / (double)(j + 1);
 		double speed = (settings->video_fps_num > 0)
-			? (((double)j * (double)settings->video_fps_den) / (double)settings->video_fps_num) / elapsed_sec
+			? (((double)(j + 1) * (double)settings->video_fps_den) / (double)settings->video_fps_num) / elapsed_sec
 			: 0.0;
 		int64_t current_pts_us = (settings->video_fps_num > 0)
-			? ((int64_t)j * (int64_t)settings->video_fps_den * 1000000LL) / (int64_t)settings->video_fps_num
+			? ((int64_t)(j + 1) * (int64_t)settings->video_fps_den * 1000000LL) / (int64_t)settings->video_fps_num
 			: -1;
 
-		psxavenc_report_progress(settings, j, current_pts_us, avg_q, speed, false);
+		psxavenc_report_progress(settings, j + 1, current_pts_us, avg_q, speed, false);
 	}
 
 	free(settings->state_vid.frame_output);
 	settings->state_vid.frame_output = NULL;
-
-	for (int i = 0; i < 6; i++)
-	{
-		if (settings->state_vid.dct_block_lists[i] != NULL)
-		{
-			free(settings->state_vid.dct_block_lists[i]);
-			settings->state_vid.dct_block_lists[i] = NULL;
-		}
-	}
+	destroy_vid_encoder_state(settings);
 
 	return success;
 }

@@ -21,6 +21,8 @@ import com.example.model.MainUiState
 import com.example.model.PsxEngine
 import com.example.model.PsxFormat
 import com.example.model.SpuLoopMode
+import com.example.model.StrVideoQuality
+import com.example.model.VideoTune
 import com.example.nativebridge.PsxAvEncCallback
 import com.example.nativebridge.PsxAvEncNative
 import com.example.service.EncodingForegroundService
@@ -475,6 +477,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loopPointMs = nativeLoopPointMs,
                 disableLoop = nativeDisableLoop,
                 noLeadingDummy = config.noLeadingDummy && config.format.isSpuAudio,
+                videoTune = config.videoTune.nativeMode,
+                maxThreads = if (config.turboMultiCore) 0 else 1,
                 swresampleOptions = config.swresampleOptions.trim().ifEmpty { null },
                 swscaleOptions = config.swscaleOptions.trim().ifEmpty { null },
                 callback = nativeCallback,
@@ -666,6 +670,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 loopPointMs = nativeLoopPointMs,
                                 disableLoop = nativeDisableLoop,
                                 noLeadingDummy = config.noLeadingDummy && config.format.isSpuAudio,
+                                videoTune = config.videoTune.nativeMode,
+                                maxThreads = if (config.turboMultiCore) 0 else 1,
                                 swresampleOptions = config.swresampleOptions.trim().ifEmpty { null },
                                 swscaleOptions = config.swscaleOptions.trim().ifEmpty { null },
                                 callback = nativeCallback,
@@ -1051,6 +1057,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 totalFrames = totalFrames,
                 encodingElapsedMs = encodeElapsed,
             )
+            val streamDurationMs = if (currentPtsUs > 0L) currentPtsUs / 1000L else encodeElapsed
+            val bitrateKbps = computeOutputBitrateKbps(
+                bytesWritten = bytesWritten,
+                durationMs = streamDurationMs,
+            )
 
             // Throttle Compose UI updates to ~15 fps max to eliminate UI lag during fast native loops
             if (now - lastUiProgressUpdateMs >= 66L || percentage >= 100f || currentFrame <= 1L) {
@@ -1067,6 +1078,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             avgQuantScale = avgQuantScale,
                             encodingSpeed = encodingSpeed,
                             encodingFps = fps,
+                            outputBitrateKbps = bitrateKbps,
                             elapsedMs = elapsed,
                             estimatedRemainingMs = etaMs,
                         ),
@@ -1217,6 +1229,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ): Double {
             if (currentFrame <= 0L || encodingElapsedMs <= 0L) return 0.0
             return (currentFrame.toDouble() * 1000.0) / encodingElapsedMs.toDouble()
+        }
+
+        fun computeOutputBitrateKbps(
+            bytesWritten: Long,
+            durationMs: Long,
+        ): Double {
+            if (bytesWritten <= 0L || durationMs <= 0L) return 0.0
+            return (bytesWritten.toDouble() * 8.0) / durationMs.toDouble()
+        }
+
+        data class StreamBudgetEstimate(
+            val approxMbPerMinute: Double,
+            val approxKbps: Double,
+            val summaryLine: String,
+            val isHighPressureForCd: Boolean,
+        )
+
+        fun estimateStreamBudgetSummary(config: EncoderConfig): StreamBudgetEstimate {
+            val fps = (config.videoFpsNum.toDouble() / config.videoFpsDen.coerceAtLeast(1).toDouble())
+                .coerceIn(1.0, 60.0)
+            val sectorBytes = when (config.format) {
+                PsxFormat.STR2CD, PsxFormat.STRCD, PsxFormat.XACD -> 2352.0
+                PsxFormat.STR2, PsxFormat.STR, PsxFormat.XA -> 2336.0
+                else -> 2048.0
+            }
+            val approxKbps: Double
+            val isHighPressureForCd: Boolean
+            if (!config.format.hasVideo) {
+                approxKbps = if (config.format.isXaAudio) {
+                    val sectorsPerSec = if (config.frequency == 18900) {
+                        if (config.channels == 1) 18.75 else 37.5
+                    } else {
+                        if (config.channels == 1) 37.5 else 75.0
+                    }
+                    val bpsFactor = if (config.bitsPerSample == 8) 2.0 else 1.0
+                    (sectorsPerSec * bpsFactor * sectorBytes * 8.0) / 1000.0
+                } else {
+                    (config.frequency.toDouble() / 28.0) * 16.0 * config.channels.coerceAtLeast(1) * 8.0 / 1000.0
+                }
+                isHighPressureForCd = false
+            } else if (config.format.isHdWholeFrame) {
+                val pixels = config.videoWidth.toDouble() * config.videoHeight.toDouble()
+                val qFactor = when (config.videoQuality) {
+                    StrVideoQuality.HIGH -> 1.15
+                    StrVideoQuality.MEDIUM -> 0.85
+                    StrVideoQuality.LOW -> 0.68
+                    StrVideoQuality.AUTO -> 0.88
+                }
+                val tuneFactor = when (config.videoTune) {
+                    VideoTune.CRISP -> 1.15
+                    VideoTune.BALANCED -> 1.0
+                    VideoTune.COMPACT -> 0.82
+                }
+                val codecFactor = when (config.videoCodec) {
+                    com.example.model.BsVideoCodec.V2 -> 1.0
+                    com.example.model.BsVideoCodec.V3 -> 0.88
+                    com.example.model.BsVideoCodec.V3DC -> 0.84
+                }
+                val audioKbps = if (config.format.hasAudio) {
+                    37.8 * config.channels.coerceIn(1, 2) * (if (config.bitsPerSample == 8) 4.0 else 2.0)
+                } else {
+                    0.0
+                }
+                approxKbps = ((pixels * fps * 0.38 * qFactor * tuneFactor * codecFactor) / 1000.0) + audioKbps
+                isHighPressureForCd = false
+            } else {
+                val sectorsPerSec = 75.0 * config.cdSpeed.coerceIn(1, 2)
+                approxKbps = (sectorsPerSec * sectorBytes * 8.0) / 1000.0
+                isHighPressureForCd = !config.format.isSbsVideo && config.videoWidth > 512
+            }
+            val approxMbPerMinute = (approxKbps * 1000.0 / 8.0) * 60.0 / (1024.0 * 1024.0)
+            val summaryLine = String.format(
+                Locale.US,
+                "Est. ~%.1f MB/min (%.0f kbps)",
+                approxMbPerMinute,
+                approxKbps,
+            )
+            return StreamBudgetEstimate(
+                approxMbPerMinute = approxMbPerMinute,
+                approxKbps = approxKbps,
+                summaryLine = summaryLine,
+                isHighPressureForCd = isHighPressureForCd,
+            )
         }
 
         fun computeEstimatedRemainingMs(

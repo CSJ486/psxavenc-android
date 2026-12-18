@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "WonderfulToolchain / psxavenc Upstream"
+    url: "https://github.com/WonderfulToolchain/psxavenc"
+    about: "Upstream standard C audio and video encoder for Sony PlayStation"
+  - name: "jPSXdec Project"
+    url: "https://github.com/m35/jpsxdec"
+    about: "Upstream cross-platform PlayStation 1 media and video analysis tool"
+  - name: "psxavenc-hd Upstream"
+    url: "https://github.com/ggieggie/psxavenc-hd"
+    about: "Upstream high-definition whole-frame MDEC encoder"

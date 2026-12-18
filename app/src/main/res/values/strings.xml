@@ -57,6 +57,9 @@
     <string name="label_cd_speed">CD-ROM Speed (-x)</string>
     <string name="label_bs_video_codec">BS Video Codec (-v)</string>
     <string name="label_str_video_quality">Video Quality (STR)</string>
+    <string name="label_video_tune">Video Tune (Detail vs Size)</string>
+    <string name="label_turbo_multicore">Turbo Multi-Core (NEON + Parallel DCT)</string>
+    <string name="btn_fit_320x240">Fit 320×240</string>
     <string name="label_str_video_id">STR Video Track ID (-T Hex)</string>
     <string name="label_trailing_audio">Trailing Audio Sectors (-X)</string>
     <string name="label_sample_rate">Sample Rate (-f Hz)</string>
@@ -107,6 +110,8 @@
     <string name="metric_speed">Realtime Rate</string>
     <string name="metric_fps">Speed (FPS)</string>
     <string name="metric_quant">Avg Q-Scale</string>
+    <string name="metric_bitrate">Live Bitrate</string>
+    <string name="metric_stream_pos">Stream Time</string>
     <string name="metric_elapsed">Elapsed</string>
     <string name="metric_eta">Est. Remaining</string>
     <string name="metric_calculating">Calculating…</string>

@@ -252,6 +252,8 @@ static jint do_encode(
 	jint j_loop_point_ms,
 	jboolean j_disable_loop,
 	jboolean j_no_leading_dummy,
+	jint j_video_tune,
+	jint j_max_threads,
 	jstring j_swresample_options,
 	jstring j_swscale_options,
 	jobject j_callback
@@ -315,6 +317,8 @@ static jint do_encode(
 	cfg.loop_point_ms = (int)j_loop_point_ms;
 	cfg.disable_loop = (j_disable_loop == JNI_TRUE);
 	cfg.no_leading_dummy = (j_no_leading_dummy == JNI_TRUE);
+	cfg.video_tune = (int)j_video_tune;
+	cfg.max_threads = (int)j_max_threads;
 	cfg.swresample_options = (swr_opts != NULL && swr_opts[0] != '\0') ? swr_opts : NULL;
 	cfg.swscale_options = (sws_opts != NULL && sws_opts[0] != '\0') ? sws_opts : NULL;
 
@@ -538,6 +542,8 @@ Java_com_example_nativebridge_PsxAvEncHdBridge_nativeEncode(
 	jint j_loop_point_ms,
 	jboolean j_disable_loop,
 	jboolean j_no_leading_dummy,
+	jint j_video_tune,
+	jint j_max_threads,
 	jstring j_swresample_options,
 	jstring j_swscale_options,
 	jobject j_callback
@@ -551,6 +557,7 @@ Java_com_example_nativebridge_PsxAvEncHdBridge_nativeEncode(
 		j_video_fps_den, j_ignore_aspect_ratio, j_video_quality,
 		j_video_codec, j_str_video_id, j_trailing_audio,
 		j_loop_point_ms, j_disable_loop, j_no_leading_dummy,
+		j_video_tune, j_max_threads,
 		j_swresample_options, j_swscale_options, j_callback
 	);
 }
@@ -650,6 +657,8 @@ Java_com_example_nativebridge_PsxAvEncStandardBridge_nativeEncode(
 	jint j_loop_point_ms,
 	jboolean j_disable_loop,
 	jboolean j_no_leading_dummy,
+	jint j_video_tune,
+	jint j_max_threads,
 	jstring j_swresample_options,
 	jstring j_swscale_options,
 	jobject j_callback
@@ -663,6 +672,7 @@ Java_com_example_nativebridge_PsxAvEncStandardBridge_nativeEncode(
 		j_video_fps_den, j_ignore_aspect_ratio, j_video_quality,
 		j_video_codec, j_str_video_id, j_trailing_audio,
 		j_loop_point_ms, j_disable_loop, j_no_leading_dummy,
+		j_video_tune, j_max_threads,
 		j_swresample_options, j_swscale_options, j_callback
 	);
 }
@@ -760,6 +770,8 @@ Java_com_example_nativebridge_PsxAvEncNative_nativeEncode(
 	jint j_loop_point_ms,
 	jboolean j_disable_loop,
 	jboolean j_no_leading_dummy,
+	jint j_video_tune,
+	jint j_max_threads,
 	jstring j_swresample_options,
 	jstring j_swscale_options,
 	jobject j_callback
@@ -773,6 +785,7 @@ Java_com_example_nativebridge_PsxAvEncNative_nativeEncode(
 		j_video_fps_den, j_ignore_aspect_ratio, j_video_quality,
 		j_video_codec, j_str_video_id, j_trailing_audio,
 		j_loop_point_ms, j_disable_loop, j_no_leading_dummy,
+		j_video_tune, j_max_threads,
 		j_swresample_options, j_swscale_options, j_callback
 	);
 }

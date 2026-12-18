@@ -46,10 +46,13 @@ enum {
 	LOOP_TYPE_BACKWARD
 };
 
-static int compute_decoder_threads(void) {
+static int compute_decoder_threads(int max_threads) {
+	if (max_threads == 1)
+		return 1;
 	long n = sysconf(_SC_NPROCESSORS_ONLN);
+	int cap = (max_threads > 1 && max_threads < 4) ? max_threads : 4;
 	if (n <= 1) return 1;
-	if (n > 4) return 4;
+	if (n > cap) return cap;
 	return (int)n;
 }
 
@@ -314,7 +317,8 @@ bool open_av_data(decoder_t *decoder, const args_t *args, int flags) {
 			psxavenc_set_error(decoder->runtime, PSXAVENC_ERR_INPUT, "Failed to copy video codec parameters");
 			return false;
 		}
-		av->video_codec_context->thread_count = compute_decoder_threads();
+		av->video_codec_context->thread_count = compute_decoder_threads(args->max_threads);
+		av->video_codec_context->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
 		if (avcodec_open2(av->video_codec_context, codec, NULL) < 0) {
 			psxavenc_set_error(decoder->runtime, PSXAVENC_ERR_INPUT, "Failed to open video codec");
 			return false;
@@ -344,6 +348,11 @@ bool open_av_data(decoder_t *decoder, const args_t *args, int flags) {
 			if (decoder->video_height < 16) decoder->video_height = 16;
 		}
 
+		int sws_algo = (
+			((double)av->video_codec_context->width / (double)decoder->video_width >= 1.5) ||
+			((double)av->video_codec_context->height / (double)decoder->video_height >= 1.5)
+		) ? SWS_AREA : SWS_BILINEAR;
+
 		av->scaler = sws_getContext(
 			av->video_codec_context->width,
 			av->video_codec_context->height,
@@ -351,7 +360,7 @@ bool open_av_data(decoder_t *decoder, const args_t *args, int flags) {
 			decoder->video_width,
 			decoder->video_height,
 			AV_PIX_FMT_NV21,
-			SWS_BICUBIC,
+			sws_algo,
 			NULL,
 			NULL,
 			NULL
@@ -360,9 +369,13 @@ bool open_av_data(decoder_t *decoder, const args_t *args, int flags) {
 			psxavenc_set_error(decoder->runtime, PSXAVENC_ERR_INPUT, "Failed to initialize libswscale");
 			return false;
 		}
+		int src_cs = av->video_codec_context->colorspace;
+		if (src_cs == AVCOL_SPC_UNSPECIFIED)
+			src_cs = (av->video_codec_context->height >= 720) ? SWS_CS_ITU709 : SWS_CS_ITU601;
+
 		if (sws_setColorspaceDetails(
 			av->scaler,
-			sws_getCoefficients(av->video_codec_context->colorspace),
+			sws_getCoefficients(src_cs),
 			av->video_codec_context->color_range == AVCOL_RANGE_JPEG,
 			sws_getCoefficients(SWS_CS_ITU601),
 			true,
