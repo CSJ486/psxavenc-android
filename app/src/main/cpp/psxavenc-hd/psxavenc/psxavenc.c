@@ -242,36 +242,6 @@ int psxavenc_android_run(
 		settings.quiet = false;
 	}
 
-	settings.file_number = config->file_number;
-	settings.channel_number = config->channel_number;
-	settings.cd_speed = (config->cd_speed > 0) ? config->cd_speed : 2;
-	settings.channels = (config->channels > 0) ? config->channels : 1;
-	settings.frequency = (config->frequency > 0) ? config->frequency : PSX_AUDIO_XA_FREQ_DOUBLE;
-	settings.bits_per_sample = (config->bits_per_sample > 0) ? config->bits_per_sample : 4;
-	settings.interleave = (config->interleave > 0) ? config->interleave : 0;
-	settings.alignment = (config->alignment > 0) ? config->alignment : 2048;
-	settings.loop = config->loop;
-	settings.video_width = (config->video_width > 0) ? config->video_width : 1280;
-	settings.video_height = (config->video_height > 0) ? config->video_height : 768;
-	settings.video_fps_num = (config->video_fps_num > 0) ? config->video_fps_num : 15;
-	settings.video_fps_den = (config->video_fps_den > 0) ? config->video_fps_den : 1;
-	settings.ignore_aspect_ratio = config->ignore_aspect_ratio;
-	settings.video_quality = config->video_quality;
-	settings.video_codec = (config->video_codec >= 0 && config->video_codec <= 2) ? config->video_codec : 0;
-	settings.str_video_id = (config->str_video_id >= 0 && config->str_video_id <= 0xFFFF) ? config->str_video_id : 0x8001;
-	settings.trailing_audio = config->trailing_audio;
-	settings.video_tune = (config->video_tune >= 0 && config->video_tune <= 2) ? config->video_tune : PSX_VIDEO_TUNE_BALANCED;
-	settings.max_threads = config->max_threads;
-
-	if (config->swresample_options != NULL)
-	{
-		settings.swresample_options = strdup(config->swresample_options);
-	}
-	if (config->swscale_options != NULL)
-	{
-		settings.swscale_options = strdup(config->swscale_options);
-	}
-
 	settings.format = -1;
 	if (config->format_name != NULL)
 	{
@@ -305,6 +275,44 @@ int psxavenc_android_run(
 		psxavenc_set_error(&settings, PSXAVENC_ERR_ARGS, "Unsupported or unknown format: %s",
 			(config->format_name != NULL) ? config->format_name : "(null)");
 		goto cleanup;
+	}
+
+	settings.file_number = config->file_number;
+	settings.channel_number = config->channel_number;
+	settings.cd_speed = (config->cd_speed > 0) ? config->cd_speed : 2;
+	if (config->channels > 0)
+	{
+		settings.channels = config->channels;
+	}
+	else
+	{
+		bool is_mono_spu = (settings.format == FORMAT_SPU || settings.format == FORMAT_VAG);
+		settings.channels = is_mono_spu ? 1 : 2;
+	}
+	settings.frequency = (config->frequency > 0) ? config->frequency : PSX_AUDIO_XA_FREQ_DOUBLE;
+	settings.bits_per_sample = (config->bits_per_sample > 0) ? config->bits_per_sample : 4;
+	settings.interleave = (config->interleave > 0) ? config->interleave : 0;
+	settings.alignment = (config->alignment > 0) ? config->alignment : 2048;
+	settings.loop = config->loop;
+	settings.video_width = (config->video_width > 0) ? config->video_width : 1280;
+	settings.video_height = (config->video_height > 0) ? config->video_height : 768;
+	settings.video_fps_num = (config->video_fps_num > 0) ? config->video_fps_num : 15;
+	settings.video_fps_den = (config->video_fps_den > 0) ? config->video_fps_den : 1;
+	settings.ignore_aspect_ratio = config->ignore_aspect_ratio;
+	settings.video_quality = config->video_quality;
+	settings.video_codec = (config->video_codec >= 0 && config->video_codec <= 2) ? config->video_codec : 0;
+	settings.str_video_id = (config->str_video_id >= 0 && config->str_video_id <= 0xFFFF) ? config->str_video_id : 0x8001;
+	settings.trailing_audio = config->trailing_audio;
+	settings.video_tune = (config->video_tune >= 0 && config->video_tune <= 2) ? config->video_tune : PSX_VIDEO_TUNE_BALANCED;
+	settings.max_threads = config->max_threads;
+
+	if (config->swresample_options != NULL)
+	{
+		settings.swresample_options = strdup(config->swresample_options);
+	}
+	if (config->swscale_options != NULL)
+	{
+		settings.swscale_options = strdup(config->swscale_options);
 	}
 
 	bool has_audio = (settings.format != FORMAT_SBS2);

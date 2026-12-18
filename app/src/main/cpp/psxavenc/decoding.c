@@ -351,7 +351,22 @@ bool open_av_data(decoder_t *decoder, const args_t *args, int flags) {
 		int sws_algo = (
 			((double)av->video_codec_context->width / (double)decoder->video_width >= 1.5) ||
 			((double)av->video_codec_context->height / (double)decoder->video_height >= 1.5)
-		) ? SWS_AREA : SWS_BILINEAR;
+		) ? SWS_LANCZOS : SWS_BICUBIC;
+		sws_algo |= SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT | SWS_FULL_CHR_H_INP;
+
+		av->swscale_options = args->swscale_options;
+		av->scaler_src_w = av->video_codec_context->width;
+		av->scaler_src_h = av->video_codec_context->height;
+		av->scaler_src_fmt = (int)av->video_codec_context->pix_fmt;
+		int src_cs = av->video_codec_context->colorspace;
+		if (src_cs == AVCOL_SPC_UNSPECIFIED)
+			src_cs = (av->video_codec_context->height >= 720) ? SWS_CS_ITU709 : SWS_CS_ITU601;
+		int src_fmt = av->video_codec_context->pix_fmt;
+		bool is_yuvj = (src_fmt == AV_PIX_FMT_YUVJ420P || src_fmt == AV_PIX_FMT_YUVJ422P ||
+			src_fmt == AV_PIX_FMT_YUVJ444P || src_fmt == AV_PIX_FMT_YUVJ440P);
+		int src_range = (av->video_codec_context->color_range == AVCOL_RANGE_JPEG || is_yuvj) ? 1 : 0;
+		av->scaler_src_cs = src_cs;
+		av->scaler_src_range = src_range;
 
 		av->scaler = sws_getContext(
 			av->video_codec_context->width,
@@ -359,7 +374,7 @@ bool open_av_data(decoder_t *decoder, const args_t *args, int flags) {
 			av->video_codec_context->pix_fmt,
 			decoder->video_width,
 			decoder->video_height,
-			AV_PIX_FMT_NV21,
+			AV_PIX_FMT_YUVJ420P,
 			sws_algo,
 			NULL,
 			NULL,
@@ -369,21 +384,17 @@ bool open_av_data(decoder_t *decoder, const args_t *args, int flags) {
 			psxavenc_set_error(decoder->runtime, PSXAVENC_ERR_INPUT, "Failed to initialize libswscale");
 			return false;
 		}
-		int src_cs = av->video_codec_context->colorspace;
-		if (src_cs == AVCOL_SPC_UNSPECIFIED)
-			src_cs = (av->video_codec_context->height >= 720) ? SWS_CS_ITU709 : SWS_CS_ITU601;
 
 		if (sws_setColorspaceDetails(
 			av->scaler,
 			sws_getCoefficients(src_cs),
-			av->video_codec_context->color_range == AVCOL_RANGE_JPEG,
+			src_range,
 			sws_getCoefficients(SWS_CS_ITU601),
-			true,
+			1,
 			0,
 			1 << 16,
 			1 << 16
 		) < 0) {
-			// Non-fatal on certain pixel formats; log and continue
 			psxavenc_log(decoder->runtime, PSXAVENC_LOG_DEBUG, "sws_setColorspaceDetails returned non-zero; continuing with defaults");
 		}
 		if (args->swscale_options) {
@@ -394,6 +405,12 @@ bool open_av_data(decoder_t *decoder, const args_t *args, int flags) {
 		}
 
 		av->video_frame_dst_size = (3 * decoder->video_width * decoder->video_height) / 2;
+		av->last_scaled_frame = malloc((size_t)av->video_frame_dst_size);
+		if (av->last_scaled_frame == NULL) {
+			psxavenc_set_error(decoder->runtime, PSXAVENC_ERR_ALLOC, "Out of memory allocating video hold buffer");
+			return false;
+		}
+		av->has_last_scaled_frame = false;
 	}
 
 	// Probe duration & estimated frame count for real Android progress bars
@@ -536,11 +553,87 @@ static void poll_av_packet_audio(decoder_t *decoder, AVPacket *packet) {
 	drain_audio_frames(decoder);
 }
 
+static bool ensure_video_scaler(decoder_t *decoder, const AVFrame *frame) {
+	decoder_state_t *av = &(decoder->state);
+	int src_fmt = frame->format;
+	int src_cs = frame->colorspace;
+	if (src_cs == AVCOL_SPC_UNSPECIFIED && av->video_codec_context != NULL)
+		src_cs = av->video_codec_context->colorspace;
+	if (src_cs == AVCOL_SPC_UNSPECIFIED)
+		src_cs = (frame->height >= 720) ? SWS_CS_ITU709 : SWS_CS_ITU601;
+
+	bool is_yuvj = (src_fmt == AV_PIX_FMT_YUVJ420P || src_fmt == AV_PIX_FMT_YUVJ422P ||
+		src_fmt == AV_PIX_FMT_YUVJ444P || src_fmt == AV_PIX_FMT_YUVJ440P);
+	int src_range = (frame->color_range == AVCOL_RANGE_JPEG || is_yuvj) ? 1 : 0;
+
+	if (
+		av->scaler != NULL &&
+		av->scaler_src_w == frame->width &&
+		av->scaler_src_h == frame->height &&
+		av->scaler_src_fmt == src_fmt &&
+		av->scaler_src_cs == src_cs &&
+		av->scaler_src_range == src_range
+	) {
+		return true;
+	}
+
+	int sws_algo = (
+		((double)frame->width / (double)decoder->video_width >= 1.5) ||
+		((double)frame->height / (double)decoder->video_height >= 1.5)
+	) ? SWS_LANCZOS : SWS_BICUBIC;
+	sws_algo |= SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT | SWS_FULL_CHR_H_INP;
+
+	struct SwsContext *next_scaler = sws_getCachedContext(
+		av->scaler,
+		frame->width,
+		frame->height,
+		(enum AVPixelFormat)src_fmt,
+		decoder->video_width,
+		decoder->video_height,
+		AV_PIX_FMT_YUVJ420P,
+		sws_algo,
+		NULL,
+		NULL,
+		NULL
+	);
+	if (next_scaler == NULL) {
+		psxavenc_set_error(decoder->runtime, PSXAVENC_ERR_INPUT, "Failed to update libswscale context");
+		return false;
+	}
+	av->scaler = next_scaler;
+	av->scaler_src_w = frame->width;
+	av->scaler_src_h = frame->height;
+	av->scaler_src_fmt = src_fmt;
+	av->scaler_src_cs = src_cs;
+	av->scaler_src_range = src_range;
+
+	sws_setColorspaceDetails(
+		av->scaler,
+		sws_getCoefficients(src_cs),
+		src_range,
+		sws_getCoefficients(SWS_CS_ITU601),
+		1,
+		0,
+		1 << 16,
+		1 << 16
+	);
+	if (av->swscale_options != NULL) {
+		av_opt_set_from_string(av->scaler, av->swscale_options, NULL, "=", ":,");
+	}
+	return true;
+}
+
 static void drain_video_frames(decoder_t *decoder) {
 	decoder_state_t *av = &(decoder->state);
 	double pts_step = (double)decoder->video_fps_den / (double)decoder->video_fps_num;
-	int plane_size = decoder->video_width * decoder->video_height;
-	int dst_strides[2] = { decoder->video_width, decoder->video_width };
+	double eps = pts_step * 0.005;
+	int y_plane_size = decoder->video_width * decoder->video_height;
+	int c_plane_size = (decoder->video_width / 2) * (decoder->video_height / 2);
+	int dst_strides[3] = {
+		decoder->video_width,
+		decoder->video_width / 2,
+		decoder->video_width / 2
+	};
 
 	for (;;) {
 		int ret = avcodec_receive_frame(av->video_codec_context, av->frame);
@@ -565,26 +658,35 @@ static void drain_video_frames(decoder_t *decoder) {
 			raw_pts = av->frame->pts;
 
 		double pts;
-		if (raw_pts != AV_NOPTS_VALUE)
+		if (raw_pts != AV_NOPTS_VALUE && av->video_stream->time_base.den > 0)
 			pts = (double)raw_pts * (double)av->video_stream->time_base.num / (double)av->video_stream->time_base.den;
 		else
-			pts = (decoder->video_frame_count > 0) ? (av->video_next_pts + pts_step) : 0.0;
+			pts = av->video_started ? av->video_next_pts : 0.0;
 
-		if (decoder->video_frame_count >= 1 && pts < av->video_next_pts) {
+		if (!av->video_started) {
+			av->video_started = true;
+			av->video_next_pts = pts;
+		} else if (pts + eps < av->video_next_pts) {
 			av_frame_unref(av->frame);
 			continue;
 		}
-		if (decoder->video_frame_count < 1)
-			av->video_next_pts = pts;
-		else
-			av->video_next_pts += pts_step;
+
+		if (!ensure_video_scaler(decoder, av->frame)) {
+			av_frame_unref(av->frame);
+			return;
+		}
 
 		// Insert duplicate frames if input frame rate is lower than target frame rate.
-		int dupe_frames = (int)ceil((pts - av->video_next_pts) / pts_step);
-		if (dupe_frames < 0)
-			dupe_frames = 0;
-		if (dupe_frames > 300)
-			dupe_frames = 300; // Guard against corrupt container timestamp jumps
+		int dupe_frames = 0;
+		if (av->has_last_scaled_frame && pts > av->video_next_pts + pts_step - eps) {
+			dupe_frames = (int)floor((pts - av->video_next_pts + eps) / pts_step);
+			if (dupe_frames < 0)
+				dupe_frames = 0;
+			if (dupe_frames > 300) {
+				dupe_frames = 0;
+				av->video_next_pts = pts;
+			}
+		}
 
 		size_t needed_frames = (size_t)decoder->video_frame_count + (size_t)dupe_frames + 1;
 		if (!ensure_video_capacity(decoder, needed_frames)) {
@@ -592,10 +694,10 @@ static void drain_video_frames(decoder_t *decoder) {
 			return;
 		}
 
-		for (; dupe_frames > 0 && decoder->video_frame_count > 0; dupe_frames--) {
+		for (; dupe_frames > 0 && av->has_last_scaled_frame; dupe_frames--) {
 			memcpy(
 				decoder->video_frames + (size_t)av->video_frame_dst_size * (size_t)decoder->video_frame_count,
-				decoder->video_frames + (size_t)av->video_frame_dst_size * (size_t)(decoder->video_frame_count - 1),
+				av->last_scaled_frame,
 				(size_t)av->video_frame_dst_size
 			);
 			decoder->video_frame_count += 1;
@@ -603,7 +705,11 @@ static void drain_video_frames(decoder_t *decoder) {
 		}
 
 		uint8_t *dst_frame = decoder->video_frames + (size_t)av->video_frame_dst_size * (size_t)decoder->video_frame_count;
-		uint8_t *dst_pointers[2] = { dst_frame, dst_frame + plane_size };
+		uint8_t *dst_pointers[3] = {
+			dst_frame,
+			dst_frame + y_plane_size,
+			dst_frame + y_plane_size + c_plane_size
+		};
 
 		sws_scale(
 			av->scaler,
@@ -615,7 +721,13 @@ static void drain_video_frames(decoder_t *decoder) {
 			dst_strides
 		);
 
+		if (av->last_scaled_frame != NULL) {
+			memcpy(av->last_scaled_frame, dst_frame, (size_t)av->video_frame_dst_size);
+			av->has_last_scaled_frame = true;
+		}
+
 		decoder->video_frame_count += 1;
+		av->video_next_pts += pts_step;
 		av_frame_unref(av->frame);
 	}
 }
@@ -780,6 +892,11 @@ void close_av_data(decoder_t *decoder) {
 		free(decoder->audio_samples);
 		decoder->audio_samples = NULL;
 		av->audio_buf_cap = 0;
+	}
+	if (av->last_scaled_frame != NULL) {
+		free(av->last_scaled_frame);
+		av->last_scaled_frame = NULL;
+		av->has_last_scaled_frame = false;
 	}
 	if (decoder->video_frames != NULL) {
 		free(decoder->video_frames);

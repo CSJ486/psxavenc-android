@@ -336,8 +336,10 @@ static bool encode_bits(mdec_encoder_state_t *state, int bits, uint32_t val, int
 static void pack_and_fdct_range(
 	AVDCT *dct,
 	const uint8_t *y_plane,
-	const uint8_t *c_plane,
-	int pitch,
+	const uint8_t *cb_plane,
+	const uint8_t *cr_plane,
+	int y_pitch,
+	int c_pitch,
 	int dct_block_count_x,
 	int16_t *const dct_block_lists[6],
 	int mb_start,
@@ -359,15 +361,16 @@ static void pack_and_fdct_range(
 		for (int y = 0; y < 8; y++) {
 			int cy = fy * 8 + y;
 			int ly = fy * 16 + y;
-			const uint8_t *c_row = c_plane + pitch * cy + fx * 16;
-			const uint8_t *y_row_top = y_plane + pitch * (ly + 0) + fx * 16;
-			const uint8_t *y_row_bot = y_plane + pitch * (ly + 8) + fx * 16;
+			const uint8_t *cr_row = cr_plane + c_pitch * cy + fx * 8;
+			const uint8_t *cb_row = cb_plane + c_pitch * cy + fx * 8;
+			const uint8_t *y_row_top = y_plane + y_pitch * (ly + 0) + fx * 16;
+			const uint8_t *y_row_bot = y_plane + y_pitch * (ly + 8) + fx * 16;
 			int row_off = y * 8;
 
 			for (int x = 0; x < 8; x++) {
 				int k = row_off + x;
-				blocks[0][k] = (int16_t)c_row[2 * x + 0] - 128;
-				blocks[1][k] = (int16_t)c_row[2 * x + 1] - 128;
+				blocks[0][k] = (int16_t)cr_row[x] - 128;
+				blocks[1][k] = (int16_t)cb_row[x] - 128;
 				blocks[2][k] = (int16_t)y_row_top[x + 0] - 128;
 				blocks[3][k] = (int16_t)y_row_top[x + 8] - 128;
 				blocks[4][k] = (int16_t)y_row_bot[x + 0] - 128;
@@ -402,8 +405,10 @@ struct mdec_worker_pool {
 	int remaining_workers;
 
 	const uint8_t *y_plane;
-	const uint8_t *c_plane;
-	int pitch;
+	const uint8_t *cb_plane;
+	const uint8_t *cr_plane;
+	int y_pitch;
+	int c_pitch;
 	int dct_block_count_x;
 	int mb_total;
 	int16_t *const *dct_block_lists;
@@ -428,8 +433,10 @@ static void *mdec_worker_entry(void *arg) {
 		last_seq = pool->job_seq;
 
 		const uint8_t *y_plane = pool->y_plane;
-		const uint8_t *c_plane = pool->c_plane;
-		int pitch = pool->pitch;
+		const uint8_t *cb_plane = pool->cb_plane;
+		const uint8_t *cr_plane = pool->cr_plane;
+		int y_pitch = pool->y_pitch;
+		int c_pitch = pool->c_pitch;
 		int blk_x = pool->dct_block_count_x;
 		int mb_total = pool->mb_total;
 		int16_t *const *lists = pool->dct_block_lists;
@@ -438,7 +445,7 @@ static void *mdec_worker_entry(void *arg) {
 
 		int mb_start = (mb_total * w->worker_id) / count;
 		int mb_end = (mb_total * (w->worker_id + 1)) / count;
-		pack_and_fdct_range(w->dct, y_plane, c_plane, pitch, blk_x, lists, mb_start, mb_end);
+		pack_and_fdct_range(w->dct, y_plane, cb_plane, cr_plane, y_pitch, c_pitch, blk_x, lists, mb_start, mb_end);
 
 		pthread_mutex_lock(&pool->mutex);
 		pool->remaining_workers--;
@@ -572,14 +579,17 @@ static bool encode_dct_block(
 		int hf_prune_start = 64;
 		int dz_shift = 0;
 
-		if (state->video_tune == PSX_VIDEO_TUNE_COMPACT) {
-			if (eff_max_ac > 52)
-				eff_max_ac = 52;
-			hf_prune_start = 24;
-			dz_shift = 3; // qt / 8 deadzone trims invisible noise tails
+		if (state->video_quality == PSX_VIDEO_QUALITY_HIGH || state->video_tune == PSX_VIDEO_TUNE_CRISP) {
+			hf_prune_start = 64;
+			dz_shift = 0;
+		} else if (state->video_tune == PSX_VIDEO_TUNE_COMPACT) {
+			if (eff_max_ac > 54)
+				eff_max_ac = 54;
+			hf_prune_start = 32;
+			dz_shift = 4; // qt / 16 deadzone
 		} else if (state->video_tune == PSX_VIDEO_TUNE_BALANCED) {
-			hf_prune_start = 36;
-			dz_shift = 4; // qt / 16 subtle deadzone
+			hf_prune_start = 52;
+			dz_shift = 5; // qt / 32 subtle deadzone preserving wall gradients
 		}
 
 		for (int i = 1, zeroes = 0; i < eff_max_ac; i++) {
@@ -720,7 +730,7 @@ bool init_mdec_encoder(
 	size_t dct_block_size = (size_t)dct_block_count_x * (size_t)dct_block_count_y * sizeof(int16_t) * 64;
 
 	for (int i = 0; i < 6; i++) {
-		state->dct_block_lists[i] = malloc(dct_block_size);
+		state->dct_block_lists[i] = av_malloc(dct_block_size);
 		if (state->dct_block_lists[i] == NULL) {
 			psxavenc_set_error(runtime, PSXAVENC_ERR_ALLOC, "Failed to allocate MDEC DCT block buffer");
 			destroy_mdec_encoder(encoder);
@@ -764,7 +774,7 @@ void destroy_mdec_encoder(mdec_encoder_t *encoder) {
 	}
 	for (int i = 0; i < 6; i++) {
 		if (state->dct_block_lists[i] != NULL) {
-			free(state->dct_block_lists[i]);
+			av_free(state->dct_block_lists[i]);
 			state->dct_block_lists[i] = NULL;
 		}
 	}
@@ -839,9 +849,11 @@ bool encode_frame_bs(mdec_encoder_t *encoder, const uint8_t *video_frame) {
 		return false;
 	}
 
-	int pitch = encoder->video_width;
+	int y_pitch = encoder->video_width;
+	int c_pitch = encoder->video_width / 2;
 	const uint8_t *y_plane = video_frame;
-	const uint8_t *c_plane = y_plane + (encoder->video_width * encoder->video_height);
+	const uint8_t *cb_plane = y_plane + (encoder->video_width * encoder->video_height);
+	const uint8_t *cr_plane = cb_plane + ((encoder->video_width / 2) * (encoder->video_height / 2));
 
 	int dct_block_count_x = encoder->video_width / 16;
 	int dct_block_count_y = encoder->video_height / 16;
@@ -851,8 +863,10 @@ bool encode_frame_bs(mdec_encoder_t *encoder, const uint8_t *video_frame) {
 	if (pool != NULL && mb_total >= 64) {
 		pthread_mutex_lock(&pool->mutex);
 		pool->y_plane = y_plane;
-		pool->c_plane = c_plane;
-		pool->pitch = pitch;
+		pool->cb_plane = cb_plane;
+		pool->cr_plane = cr_plane;
+		pool->y_pitch = y_pitch;
+		pool->c_pitch = c_pitch;
 		pool->dct_block_count_x = dct_block_count_x;
 		pool->mb_total = mb_total;
 		pool->dct_block_lists = state->dct_block_lists;
@@ -864,7 +878,7 @@ bool encode_frame_bs(mdec_encoder_t *encoder, const uint8_t *video_frame) {
 		}
 		pthread_mutex_unlock(&pool->mutex);
 	} else {
-		pack_and_fdct_range(state->dct_context, y_plane, c_plane, pitch, dct_block_count_x, state->dct_block_lists, 0, mb_total);
+		pack_and_fdct_range(state->dct_context, y_plane, cb_plane, cr_plane, y_pitch, c_pitch, dct_block_count_x, state->dct_block_lists, 0, mb_total);
 	}
 
 	uint32_t end_of_block = (encoder->video_codec == BS_CODEC_V2) ? 0x1FFu : 0x3FFu;
@@ -879,7 +893,7 @@ bool encode_frame_bs(mdec_encoder_t *encoder, const uint8_t *video_frame) {
 	}
 
 	if (!fitted) {
-		int gentle_end = (start_q < 5) ? 5 : start_q;
+		int gentle_end = (start_q < 4) ? 4 : start_q;
 		for (int q = start_q + 1; q <= gentle_end && !psxavenc_is_cancelled(encoder->runtime); q++) {
 			if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, q, 64, false)) {
 				state->quant_scale = q;
@@ -889,31 +903,33 @@ bool encode_frame_bs(mdec_encoder_t *encoder, const uint8_t *video_frame) {
 		}
 	}
 
-	if (!fitted && !state->whole_frame_hd) {
-		// Progressive HF AC bandwidth trim at crisp low quantizers before raising quant_scale steeply
-		static const int hf_steps[4][2] = {
-			{ 5, 44 },
-			{ 6, 34 },
-			{ 7, 26 },
-			{ 9, 20 }
-		};
-		for (int s = 0; s < 4 && !psxavenc_is_cancelled(encoder->runtime); s++) {
-			if (hf_steps[s][0] < start_q)
-				continue;
-			if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, hf_steps[s][0], hf_steps[s][1], false)) {
-				state->quant_scale = hf_steps[s][0];
-				fitted = true;
-				break;
+	if (!fitted) {
+		// Binary search [5..24] keeping full 64 AC coefficients for crisp, unblocky CBR frames
+		int lo = (start_q > 5) ? (start_q + 1) : 5;
+		int hi = 24;
+		int best_q = -1;
+		while (lo <= hi && !psxavenc_is_cancelled(encoder->runtime)) {
+			int mid = lo + ((hi - lo) >> 1);
+			if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, mid, 64, false)) {
+				best_q = mid;
+				hi = mid - 1;
+			} else {
+				lo = mid + 1;
 			}
+		}
+		if (best_q > 0) {
+			run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, best_q, 64, false);
+			state->quant_scale = best_q;
+			fitted = true;
 		}
 	}
 
 	if (!fitted) {
-		// Binary search [10..48] with moderate AC trim (~6 passes max instead of linear scan)
-		int lo = (start_q > 10) ? start_q : 10;
+		// Progressive upper range search [25..48] with graceful AC trimming only if CBR budget is saturated
+		int lo = (start_q > 25) ? start_q : 25;
 		int hi = 48;
 		int best_q = -1;
-		int ac_limit = state->whole_frame_hd ? 64 : 28;
+		int ac_limit = state->whole_frame_hd ? 64 : 44;
 		while (lo <= hi && !psxavenc_is_cancelled(encoder->runtime)) {
 			int mid = lo + ((hi - lo) >> 1);
 			if (run_quant_pass(encoder, dct_block_count_x, dct_block_count_y, end_of_block, mid, ac_limit, false)) {

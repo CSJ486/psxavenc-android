@@ -238,8 +238,10 @@ struct hd_worker_pool {
 	int remaining_workers;
 
 	const uint8_t *y_plane;
-	const uint8_t *c_plane;
-	int pitch;
+	const uint8_t *cb_plane;
+	const uint8_t *cr_plane;
+	int y_pitch;
+	int c_pitch;
 	int dct_block_count_x;
 	int mb_total;
 	int16_t *const *dct_block_lists;
@@ -250,8 +252,10 @@ struct hd_worker_pool {
 static void pack_and_fdct_range(
 	AVDCT *dct,
 	const uint8_t *y_plane,
-	const uint8_t *c_plane,
-	int pitch,
+	const uint8_t *cb_plane,
+	const uint8_t *cr_plane,
+	int y_pitch,
+	int c_pitch,
 	int dct_block_count_x,
 	int16_t *const dct_block_lists[6],
 	int mb_start,
@@ -276,16 +280,17 @@ static void pack_and_fdct_range(
 		{
 			int cy = fy * 8 + y;
 			int ly = fy * 16 + y;
-			const uint8_t *c_row = c_plane + pitch * cy + fx * 16;
-			const uint8_t *y_row_top = y_plane + pitch * (ly + 0) + fx * 16;
-			const uint8_t *y_row_bot = y_plane + pitch * (ly + 8) + fx * 16;
+			const uint8_t *cb_row = cb_plane + c_pitch * cy + fx * 8;
+			const uint8_t *cr_row = cr_plane + c_pitch * cy + fx * 8;
+			const uint8_t *y_row_top = y_plane + y_pitch * (ly + 0) + fx * 16;
+			const uint8_t *y_row_bot = y_plane + y_pitch * (ly + 8) + fx * 16;
 			int row_off = y * 8;
 
 			for (int x = 0; x < 8; x++)
 			{
 				int k = row_off + x;
-				blocks[0][k] = (int16_t)c_row[2 * x + 0] - 128;
-				blocks[1][k] = (int16_t)c_row[2 * x + 1] - 128;
+				blocks[0][k] = (int16_t)cr_row[x] - 128;
+				blocks[1][k] = (int16_t)cb_row[x] - 128;
 				blocks[2][k] = (int16_t)y_row_top[x + 0] - 128;
 				blocks[3][k] = (int16_t)y_row_top[x + 8] - 128;
 				blocks[4][k] = (int16_t)y_row_bot[x + 0] - 128;
@@ -317,8 +322,10 @@ static void *hd_worker_entry(void *arg)
 		last_seq = pool->job_seq;
 
 		const uint8_t *y_plane = pool->y_plane;
-		const uint8_t *c_plane = pool->c_plane;
-		int pitch = pool->pitch;
+		const uint8_t *cb_plane = pool->cb_plane;
+		const uint8_t *cr_plane = pool->cr_plane;
+		int y_pitch = pool->y_pitch;
+		int c_pitch = pool->c_pitch;
 		int blk_x = pool->dct_block_count_x;
 		int mb_total = pool->mb_total;
 		int16_t *const *lists = pool->dct_block_lists;
@@ -327,7 +334,7 @@ static void *hd_worker_entry(void *arg)
 
 		int mb_start = (mb_total * w->worker_id) / count;
 		int mb_end = (mb_total * (w->worker_id + 1)) / count;
-		pack_and_fdct_range(w->dct, y_plane, c_plane, pitch, blk_x, lists, mb_start, mb_end);
+		pack_and_fdct_range(w->dct, y_plane, cb_plane, cr_plane, y_pitch, c_pitch, blk_x, lists, mb_start, mb_end);
 
 		pthread_mutex_lock(&pool->mutex);
 		pool->remaining_workers--;
@@ -528,7 +535,7 @@ static bool ensure_vid_encoder_init(settings_t *settings)
 		size_t sz = (size_t)bx * (size_t)by * sizeof(int16_t) * 64;
 		for (int i = 0; i < 6; i++)
 		{
-			state->dct_block_lists[i] = malloc(sz);
+			state->dct_block_lists[i] = av_malloc(sz);
 			if (state->dct_block_lists[i] == NULL)
 			{
 				psxavenc_set_error(settings, PSXAVENC_ERR_ALLOC, "Out of memory allocating DCT block list");
@@ -571,7 +578,7 @@ void destroy_vid_encoder_state(settings_t *settings)
 	{
 		if (state->dct_block_lists[i] != NULL)
 		{
-			free(state->dct_block_lists[i]);
+			av_free(state->dct_block_lists[i]);
 			state->dct_block_lists[i] = NULL;
 		}
 	}
@@ -634,6 +641,7 @@ static bool encode_dct_block(
 	int codec,
 	const int16_t *block,
 	const int16_t *quant_table,
+	int video_quality,
 	int video_tune,
 	int limit_bytes,
 	int max_ac_idx
@@ -666,16 +674,21 @@ static bool encode_dct_block(
 	int hf_prune_start = 64;
 	int dz_shift = 0;
 
-	if (video_tune == PSX_VIDEO_TUNE_COMPACT)
+	if (video_quality == PSX_VIDEO_QUALITY_HIGH || video_tune == PSX_VIDEO_TUNE_CRISP)
 	{
-		if (eff_max_ac > 52) eff_max_ac = 52;
-		hf_prune_start = 24;
-		dz_shift = 3;
+		hf_prune_start = 64;
+		dz_shift = 0;
+	}
+	else if (video_tune == PSX_VIDEO_TUNE_COMPACT)
+	{
+		if (eff_max_ac > 54) eff_max_ac = 54;
+		hf_prune_start = 32;
+		dz_shift = 4;
 	}
 	else if (video_tune == PSX_VIDEO_TUNE_BALANCED)
 	{
-		hf_prune_start = 36;
-		dz_shift = 4;
+		hf_prune_start = 52;
+		dz_shift = 5;
 	}
 
 	for (int i = 1, zeroes = 0; i < eff_max_ac; i++)
@@ -815,6 +828,7 @@ static bool run_hd_quant_pass(
 					settings->video_codec,
 					state->dct_block_lists[i] + block_offs,
 					quant_table,
+					settings->video_quality,
 					settings->video_tune,
 					payload_limit,
 					max_ac_idx
@@ -842,9 +856,13 @@ bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 		return false;
 
 	vid_encoder_state_t *state = &(settings->state_vid);
-	int pitch = settings->video_width;
+	int y_pitch = settings->video_width;
+	int c_pitch = settings->video_width / 2;
+	int y_plane_size = y_pitch * settings->video_height;
+	int c_plane_size = c_pitch * (settings->video_height / 2);
 	const uint8_t *y_plane = video_frame;
-	const uint8_t *c_plane = y_plane + (settings->video_width * settings->video_height);
+	const uint8_t *cb_plane = y_plane + y_plane_size;
+	const uint8_t *cr_plane = cb_plane + c_plane_size;
 
 	int bx = (settings->video_width + 15) / 16;
 	int by = (settings->video_height + 15) / 16;
@@ -855,8 +873,10 @@ bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 	{
 		pthread_mutex_lock(&pool->mutex);
 		pool->y_plane = y_plane;
-		pool->c_plane = c_plane;
-		pool->pitch = pitch;
+		pool->cb_plane = cb_plane;
+		pool->cr_plane = cr_plane;
+		pool->y_pitch = y_pitch;
+		pool->c_pitch = c_pitch;
 		pool->dct_block_count_x = bx;
 		pool->mb_total = mb_total;
 		pool->dct_block_lists = state->dct_block_lists;
@@ -869,7 +889,7 @@ bool encode_frame_bs(uint8_t *video_frame, settings_t *settings)
 	}
 	else
 	{
-		pack_and_fdct_range(state->dct_context, y_plane, c_plane, pitch, bx, state->dct_block_lists, 0, mb_total);
+		pack_and_fdct_range(state->dct_context, y_plane, cb_plane, cr_plane, y_pitch, c_pitch, bx, state->dct_block_lists, 0, mb_total);
 	}
 
 	uint32_t end_of_block = (settings->video_codec == 0) ? 0x1FFu : 0x3FFu;

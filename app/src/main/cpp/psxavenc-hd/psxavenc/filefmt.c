@@ -366,6 +366,8 @@ bool encode_file_str(settings_t *settings, FILE *output)
 	settings->state_vid.bytes_used = 0;
 
 	int j = 0;
+	int64_t audio_sectors_written = 0;
+	bool audio_finished = (audio_samples_per_sector == 0 || settings->decoder_state_av.audio_stream == NULL);
 	bool success = true;
 
 	while (1)
@@ -376,7 +378,7 @@ bool encode_file_str(settings_t *settings, FILE *output)
 			break;
 		}
 
-		ensure_av_data(settings, audio_samples_per_sector * settings->channels, 1);
+		ensure_av_data(settings, audio_finished ? 0 : (audio_samples_per_sector * settings->channels), 1);
 		if (settings->error_code != PSXAVENC_OK)
 		{
 			success = false;
@@ -385,18 +387,40 @@ bool encode_file_str(settings_t *settings, FILE *output)
 
 		bool have_unfinished_frame = (settings->state_vid.frame_data_offset < settings->state_vid.bytes_used);
 		bool have_more_frames = (settings->video_frame_count > 0);
-		if (settings->end_of_input && !have_unfinished_frame && !have_more_frames)
+		bool have_more_audio = (!audio_finished && settings->audio_sample_count > 0);
+		if (settings->end_of_input && !have_unfinished_frame && !have_more_frames && !have_more_audio)
 		{
 			break;
 		}
 
 		bool is_video_sector;
-		if (audio_samples_per_sector == 0)
+		if (audio_samples_per_sector == 0 || audio_finished)
+		{
 			is_video_sector = true;
-		else if (settings->trailing_audio)
-			is_video_sector = (j % interleave) < video_sectors_per_block;
+		}
+		else if (!have_unfinished_frame && !have_more_frames)
+		{
+			is_video_sector = false;
+		}
 		else
-			is_video_sector = (j % interleave) > 0;
+		{
+			double audio_pts = (settings->frequency > 0)
+				? ((double)audio_sectors_written * (double)audio_samples_per_sector / (double)settings->frequency)
+				: 0.0;
+			double frame_pts = (settings->video_fps_num > 0)
+				? ((double)settings->state_vid.frame_index * (double)settings->video_fps_den / (double)settings->video_fps_num)
+				: 0.0;
+			bool slot = settings->trailing_audio
+				? ((j % interleave) >= video_sectors_per_block)
+				: ((j % interleave) == 0);
+
+			if (have_more_audio && !have_unfinished_frame && (audio_pts + 0.001 < frame_pts))
+				is_video_sector = false;
+			else if (have_more_audio && slot && (audio_pts <= frame_pts + 0.02))
+				is_video_sector = false;
+			else
+				is_video_sector = true;
+		}
 
 		if (is_video_sector)
 		{
@@ -411,7 +435,7 @@ bool encode_file_str(settings_t *settings, FILE *output)
 					memcpy(last_video_frame, settings->video_frames, (size_t)video_frame_bytes);
 					has_last_video_frame = true;
 				}
-				else if (src_frame == NULL)
+				else if (settings->video_frame_count == 0)
 				{
 					if (!has_last_video_frame)
 						break;
@@ -504,7 +528,7 @@ bool encode_file_str(settings_t *settings, FILE *output)
 				buffer[0x00C] = (uint8_t)(((t / 75 / 60) % 10) | (((t / 75 / 60) / 10) << 4));
 				buffer[0x00D] = (uint8_t)((((t / 75) % 60) % 10) | ((((t / 75) % 60) / 10) << 4));
 				buffer[0x00E] = (uint8_t)(((t % 75) % 10) | (((t % 75) / 10) << 4));
-				calculate_edc_data(buffer);
+				psx_cdrom_calculate_checksums(buffer, PSX_CDROM_SECTOR_TYPE_MODE2_FORM1);
 			}
 
 			if (fwrite(buffer, sector_size, 1, output) != 1)
@@ -524,13 +548,23 @@ bool encode_file_str(settings_t *settings, FILE *output)
 				samples_length = audio_samples_per_sector;
 			}
 
-			int length = psx_audio_xa_encode(xa_settings, &audio_state, settings->audio_samples, samples_length, buffer);
-			if (settings->end_of_input)
+			static int16_t zero_silence[16] = { 0 };
+			int16_t *audio_ptr = (samples_length > 0 && settings->audio_samples != NULL) ? settings->audio_samples : zero_silence;
+
+			int length = psx_audio_xa_encode(xa_settings, &audio_state, audio_ptr, samples_length, buffer);
+			bool audio_exhausted = (settings->end_of_input || settings->decoder_state_av.audio_eof) &&
+				(settings->audio_sample_count <= samples_length * settings->channels);
+			if (audio_exhausted && !audio_finished)
 			{
 				psx_audio_xa_encode_finalize(xa_settings, buffer, length);
+				audio_finished = true;
 			}
 
-			retire_av_data(settings, samples_length * settings->channels, 0);
+			if (samples_length > 0)
+			{
+				retire_av_data(settings, samples_length * settings->channels, 0);
+			}
+			audio_sectors_written++;
 
 			if (settings->format == FORMAT_STR2CD || settings->format == FORMAT_STRCD)
 			{
@@ -551,11 +585,6 @@ bool encode_file_str(settings_t *settings, FILE *output)
 		}
 
 		j++;
-
-		if (settings->end_of_input && (settings->state_vid.frame_data_offset >= settings->state_vid.bytes_used))
-		{
-			break;
-		}
 
 		int64_t elapsed_ms = psxavenc_monotonic_ms() - settings->start_time_ms;
 		double elapsed_sec = (elapsed_ms > 0) ? ((double)elapsed_ms / 1000.0) : 0.001;

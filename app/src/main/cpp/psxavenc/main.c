@@ -134,6 +134,8 @@ void psxavenc_report_progress(
 		return;
 
 	int64_t now_ms = psxavenc_monotonic_ms();
+	if (avg_quant_scale > 0.0)
+		runtime->last_avg_quant_scale = avg_quant_scale;
 	if (!force && (now_ms - runtime->last_progress_report_ms) < 80)
 		return;
 	runtime->last_progress_report_ms = now_ms;
@@ -550,7 +552,7 @@ int psxavenc_android_run(
 				runtime.total_duration_us,
 				runtime.bytes_written,
 				100.0f,
-				0.0,
+				runtime.last_avg_quant_scale,
 				speed,
 				runtime.callback_user_data
 			);

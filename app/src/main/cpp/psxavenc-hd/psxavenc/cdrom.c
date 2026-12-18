@@ -25,7 +25,7 @@ freely, subject to the following restrictions:
 
 void init_sector_buffer_video(uint8_t *buffer, settings_t *settings) {
 	int offset;
-	if (settings->format == FORMAT_STR2CD) {
+	if (settings->format == FORMAT_STR2CD || settings->format == FORMAT_STRCD) {
 		memset(buffer, 0, 2352);
 		memset(buffer+0x001, 0xFF, 10);
 		buffer[0x00F] = 0x02;

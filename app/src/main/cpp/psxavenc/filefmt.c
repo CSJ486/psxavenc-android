@@ -498,6 +498,8 @@ bool encode_file_str(const args_t *args, decoder_t *decoder, FILE *output) {
 		frames_needed = 2;
 
 	int64_t fallback_start_ms = psxavenc_monotonic_ms();
+	int64_t audio_sectors_written = 0;
+	bool audio_finished = (audio_samples_per_sector == 0 || decoder->state.audio_stream == NULL);
 	int sector_count = 0;
 	bool success = true;
 
@@ -507,7 +509,7 @@ bool encode_file_str(const args_t *args, decoder_t *decoder, FILE *output) {
 			break;
 		}
 
-		ensure_av_data(decoder, audio_samples_per_sector * args->audio_channels, frames_needed);
+		ensure_av_data(decoder, audio_finished ? 0 : (audio_samples_per_sector * args->audio_channels), frames_needed);
 		if (args->runtime != NULL && args->runtime->error_code != PSXAVENC_OK) {
 			success = false;
 			break;
@@ -515,7 +517,8 @@ bool encode_file_str(const args_t *args, decoder_t *decoder, FILE *output) {
 
 		bool have_unfinished_frame = (encoder.state.frame_data_offset < encoder.state.frame_max_size);
 		bool have_more_frames = (decoder->video_frame_count > 0);
-		if (decoder->end_of_input && !have_unfinished_frame && !have_more_frames)
+		bool have_more_audio = (!audio_finished && decoder->audio_sample_count > 0);
+		if (decoder->end_of_input && !have_unfinished_frame && !have_more_frames && (!is_whole_frame_hd || !have_more_audio))
 			break;
 
 		// Allocate 16 bytes ahead of sector so 2336-byte XA mode safely accesses sector - 16
@@ -524,16 +527,38 @@ bool encode_file_str(const args_t *args, decoder_t *decoder, FILE *output) {
 		uint8_t *sector = sector_raw + 16;
 
 		bool is_video_sector;
-		if (audio_samples_per_sector == 0)
+		if (audio_samples_per_sector == 0 || (is_whole_frame_hd && audio_finished)) {
 			is_video_sector = true;
-		else if (args->flags & FLAG_STR_TRAILING_AUDIO)
+		} else if (is_whole_frame_hd) {
+			if (!have_unfinished_frame && !have_more_frames) {
+				is_video_sector = false;
+			} else {
+				double audio_pts = (args->audio_frequency > 0)
+					? ((double)audio_sectors_written * (double)audio_samples_per_sector / (double)args->audio_frequency)
+					: 0.0;
+				double frame_pts = (args->str_fps_num > 0)
+					? ((double)encoder.state.frame_index * (double)args->str_fps_den / (double)args->str_fps_num)
+					: 0.0;
+				bool slot = (args->flags & FLAG_STR_TRAILING_AUDIO)
+					? ((sector_count % interleave) >= video_sectors_per_block)
+					: ((sector_count % interleave) == 0);
+
+				if (have_more_audio && !have_unfinished_frame && (audio_pts + 0.001 < frame_pts))
+					is_video_sector = false;
+				else if (have_more_audio && slot && (audio_pts <= frame_pts + 0.02))
+					is_video_sector = false;
+				else
+					is_video_sector = true;
+			}
+		} else if (args->flags & FLAG_STR_TRAILING_AUDIO) {
 			is_video_sector = (sector_count % interleave) < video_sectors_per_block;
-		else
+		} else {
 			is_video_sector = (sector_count % interleave) > 0;
+		}
 
 		if (is_video_sector) {
 			if (!have_unfinished_frame && decoder->video_frame_count == 0) {
-				// Input ended while waiting for remaining audio; hold last frame cleanly if needed
+				// Input ended while waiting for remaining audio in CBR mode; hold last frame cleanly
 				if (!has_last_video_frame)
 					break;
 				init_sector_buffer_video(args, sector, sector_count);
@@ -588,15 +613,22 @@ bool encode_file_str(const args_t *args, decoder_t *decoder, FILE *output) {
 				sector
 			);
 
-			bool is_final_audio = decoder->end_of_input &&
-				(decoder->audio_sample_count <= samples_length * args->audio_channels) &&
-				(decoder->video_frame_count == 0) &&
-				(encoder.state.frame_data_offset >= encoder.state.frame_max_size);
-			if (is_final_audio)
+			bool audio_exhausted = (decoder->end_of_input || decoder->state.audio_eof) &&
+				(decoder->audio_sample_count <= samples_length * args->audio_channels);
+			bool is_final_audio = is_whole_frame_hd
+				? audio_exhausted
+				: (decoder->end_of_input && audio_exhausted &&
+					(decoder->video_frame_count == 0) &&
+					(encoder.state.frame_data_offset >= encoder.state.frame_max_size));
+			if (is_final_audio && !audio_finished) {
 				psx_audio_xa_encode_finalize(xa_settings, sector, length);
+				if (is_whole_frame_hd)
+					audio_finished = true;
+			}
 
 			if (samples_length > 0)
 				retire_av_data(decoder, samples_length * args->audio_channels, 0);
+			audio_sectors_written++;
 		}
 
 		if (!write_bytes_checked(args, output, sector, (size_t)sector_size)) {

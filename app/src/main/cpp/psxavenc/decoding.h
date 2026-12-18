@@ -52,6 +52,16 @@ typedef struct {
 	int sample_count_mul;
 
 	double video_next_pts;
+	bool video_started;
+	uint8_t *last_scaled_frame;
+	bool has_last_scaled_frame;
+	int scaler_src_w;
+	int scaler_src_h;
+	int scaler_src_fmt;
+	int scaler_src_cs;
+	int scaler_src_range;
+	const char *swscale_options;
+
 	bool audio_eof;
 	bool video_eof;
 	bool audio_flushed;

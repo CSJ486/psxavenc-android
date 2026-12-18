@@ -130,6 +130,7 @@ typedef struct {
 	int64_t total_duration_us;
 	int64_t total_frames;
 	int64_t bytes_written;
+	double last_avg_quant_scale;
 	int64_t start_time_ms;
 	int64_t last_progress_report_ms;
 } psxavenc_runtime_t;
