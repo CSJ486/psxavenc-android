@@ -10,7 +10,6 @@ An open-source Android port and modern Jetpack Compose application integrating t
 2. **psxavenc-hd** (high-definition native engine): Forked from [ggieggie/psxavenc-hd](https://github.com/ggieggie/psxavenc-hd). Packages `libpsxavenc_hd.so` for whole-frame MDEC encoding (`str2`, `str2cd`, `sbs2`) with parallel DCT worker pools delivering 5×+ encoding speeds up to 1280×768 resolution.
 3. **jPSXdec** (pure-Java engine): Ported from [m35/jpsxdec](https://github.com/m35/jpsxdec). 100% pure Java implementation with zero JNI dependencies, supporting all 13 PS1 formats, parallel macroblock FDCT, and CD-ROM Mode 2 ECC/EDC recalculation.
 
----
 ## Build use
 
 This app was building using **Gemini 4 Hydrogen** from Google AI Studio.
