@@ -11,6 +11,10 @@ An open-source Android port and modern Jetpack Compose application integrating t
 3. **jPSXdec** (pure-Java engine): Ported from [m35/jpsxdec](https://github.com/m35/jpsxdec). 100% pure Java implementation with zero JNI dependencies, supporting all 13 PS1 formats, parallel macroblock FDCT, and CD-ROM Mode 2 ECC/EDC recalculation.
 
 ---
+## Build use
+
+This app was building using **Gemini 4 Hydrogen** from Google AI Studio.
+---
 
 ## Supported Engines
 
